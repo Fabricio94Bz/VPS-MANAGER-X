@@ -111,12 +111,144 @@ def change(op,u,days='30',limit='0'):
   run('userdel',u);(root/(u+'.json')).unlink(missing_ok=True)
  else:raise ValueError('Operação desconhecida')
  with (root/'eventos').open('a') as f:print(dt.datetime.now(dt.timezone.utc).isoformat(),op,u,file=f)
+def speedtest():
+ import http.client,statistics
+ conn=http.client.HTTPSConnection('speed.cloudflare.com',timeout=20)
+ def measure(n,upload=False):
+  body=bytes(n) if upload else None
+  start=time.monotonic()
+  conn.request('POST' if upload else 'GET','/__up' if upload else '/__down?bytes='+str(n),body,{'Cache-Control':'no-cache'})
+  resp=conn.getresponse()
+  data=resp.read(n+1024)
+  elapsed=max(time.monotonic()-start,0.000001)
+  if not 200<=resp.status<300 or (not upload and len(data)!=n):raise ValueError('Medição incompleta HTTP '+str(resp.status))
+  return elapsed
+ try:
+  measure(0)
+  latency=statistics.median(measure(0) for _ in range(3))
+  print('Cloudflare • Latência HTTP: %.1f ms'%(latency*1000))
+  for upload,n in [(False,10000000),(True,4000000)]:
+   print(('Upload' if upload else 'Download')+': %.2f Mbit/s'%(8*n/1e6/measure(n,upload)))
+ except http.client.HTTPException:raise ValueError('Falha no teste HTTP') from None
+ finally:conn.close()
+
+def tg_api(token,method,**data):
+ import http.client
+ c=http.client.HTTPSConnection('api.telegram.org',timeout=35)
+ try:
+  c.request('POST','/bot'+token+'/'+method,json.dumps(data).encode(),{'Content-Type':'application/json'})
+  res=json.loads(c.getresponse().read())
+  if not res.get('ok'):raise ValueError('Telegram recusou a solicitação')
+  return res['result']
+ finally:c.close()
+
+def tg_reply(role,owner,msg):
+ if msg.get('chat',{}).get('type')!='private' or msg['chat'].get('id')!=owner or msg.get('from',{}).get('id')!=owner:return
+ cmd=msg.get('text','').strip()
+ if role=='status':
+  if cmd not in ('/status','/online'):return 'VPS Manager X • /status ou /online'
+  s=json.loads(run('sudo','-n','/usr/local/sbin/menu','status'))
+  online=[r for r in s['contas'] if r[3]]
+  if cmd=='/online':return ('\n'.join(f'{u}: {n} SSH' for u,_,_,n in online) or 'Ninguém online.')[:3900]
+  return 'RAM {}% • Disco {}% • {} contas • {} online'.format(s['ram'],s['disco'],len(s['contas']),len(online))
+ if role=='teste':
+  if cmd!='/teste':return 'Use /teste para gerar um acesso de 15 minutos com 1 sessão SSH.'
+  return run('sudo','-n','/usr/local/sbin/menu','telegram-test')
+
+def tg_poll(role):
+ config=Path(os.environ['CREDENTIALS_DIRECTORY'])/'bot'
+ token,owner=config.read_text().split()
+ offset=0
+ while True:
+  try:
+   for item in tg_api(token,'getUpdates',offset=offset,timeout=22,allowed_updates=['message']):
+    offset=item['update_id']+1
+    msg=item.get('message',{})
+    if abs(time.time()-msg.get('date',0))>90:continue
+    try:reply=tg_reply(role,int(owner),msg)
+    except sp.CalledProcessError:reply='Operação indisponível. Para testes, aguarde 60 segundos e confira o limite de contas.'
+    if reply:tg_api(token,'sendMessage',chat_id=int(owner),text=reply,protect_content=True)
+  except Exception:
+   print('Falha de comunicação. Confira a rede e a configuração do bot.',file=sys.stderr)
+   time.sleep(10)
+
+def telegram_test():
+ stamp=root/'telegram-last'
+ if stamp.exists() and time.time()-stamp.stat().st_mtime<60:sys.exit(2)
+ if sum(u.startswith('vx_tg_') for u in accounts())>=30:sys.exit(2)
+ stamp.touch()
+ change('teste','vx_tg_'+secrets.token_hex(5),'15','1')
+ print('Validade: 15 minutos. Limite: 1 sessão SSH.')
+
+def configure_bot(role):
+ import getpass
+ if role not in ('status','teste'):raise ValueError('Bot inválido')
+ user='vxtg'+role
+ unit='vx-telegram-'+role+'.service'
+ conf=Path('/etc/vpsmx-telegram')/role
+ print('Bot '+role+' • '+('configurado' if conf.exists() else 'sem configuração'))
+ action=input('1 Configurar e ligar   2 Desligar   3 Estado   Enter Voltar > ').strip()
+ if action=='3':
+  sp.run(['systemctl','is-active',unit]);return
+ if action=='2':
+  if conf.exists():run('systemctl','disable','--now',unit)
+  return
+ if action!='1':return
+ if not sys.stdin.isatty():raise ValueError('Use um terminal interativo.')
+ owner=input('Seu ID numérico do Telegram > ').strip()
+ token=getpass.getpass('Token do BotFather (oculto) > ').strip()
+ if not re.fullmatch('[1-9][0-9]{0,15}',owner) or not re.fullmatch('[0-9]{5,15}:[A-Za-z0-9_-]{25,80}',token):raise ValueError('Confira o ID e o token.')
+ try:
+  bot=tg_api(token,'getMe')
+  if tg_api(token,'getWebhookInfo').get('url'):raise ValueError()
+ except Exception:raise ValueError('Verifique a rede, o token e se o bot está sem webhook.') from None
+ other=conf.with_name('teste' if role=='status' else 'status')
+ if other.exists() and other.read_text().split()[0]==token:raise ValueError('Use um token diferente para cada bot.')
+ if input('Ativar @'+bot['username']+' para o ID '+owner+'? Digite SIM > ')!='SIM':return
+ conf.parent.mkdir(mode=0o700,exist_ok=True)
+ if sp.run(['id','-u',user],stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode:
+  run('useradd','--system','--no-create-home','-s','/usr/sbin/nologin',user)
+ elif not conf.exists():raise ValueError('Usuário de serviço já existe. Verifique antes de configurar.')
+ def put(p,data,mode):
+  tmp=p.with_name('.'+p.name+'.new')
+  tmp.write_text(data)
+  tmp.chmod(mode)
+  tmp.replace(p)
+ put(conf,token+' '+owner+'\n',0o600)
+ cmd='status' if role=='status' else 'telegram-test'
+ rule=conf.parent/('sudo-'+role)
+ put(rule,user+' ALL=(root) NOPASSWD: /usr/local/sbin/menu '+cmd+'\n',0o440)
+ run('visudo','-cf',str(rule))
+ put(Path('/etc/sudoers.d')/user,rule.read_text(),0o440)
+ put(Path('/etc/systemd/system')/unit,f"""[Unit]
+Description=VPS Manager X - Telegram {role}
+After=network-online.target
+[Service]
+User={user}
+LoadCredential=bot:{conf}
+ExecStart=/usr/local/sbin/menu telegram-poll {role}
+Restart=on-failure
+RestartSec=10
+PrivateTmp=yes
+ProtectHome=yes
+UMask=0077
+[Install]
+WantedBy=multi-user.target
+""",0o644)
+ run('systemctl','daemon-reload')
+ run('systemctl','enable',unit)
+ run('systemctl','restart',unit)
+ print('Bot ativo. Envie /start na conversa privada.')
+
 def main():
+ if len(sys.argv)==3 and sys.argv[1]=='telegram-poll' and sys.argv[2] in ('status','teste'):
+  tg_poll(sys.argv[2]);return
  lock=open(root/'lock','a')
  fcntl.flock(lock,fcntl.LOCK_EX)
  if len(sys.argv)>1:
   op=sys.argv[1]
   if op=='status':print(json.dumps(status(),ensure_ascii=False))
+  elif op=='telegram-test':telegram_test()
   elif op=='expirar':
    for u in accounts():
     if 0<=expiry(u)<=today() and sessions(u):stop(u)
@@ -153,6 +285,9 @@ def dashboard(s,width):
   for g,(title,items) in enumerate(groups):
    print(paint('\n'+title,'1;93'))
    for i in range(len(items)):print(entry(g,i))
+ print(paint('\nREDE E TELEGRAM','1;93'))
+ for n,label in enumerate(('Speedtest','Bot de monitoramento','Bot de testes SSH','Consultar DNS','Chave pública SSH','Histórico dos serviços'),21):
+  print(paint('[%02d]'%n)+' '+label)
  print(paint('[00]')+' Sair')
 
 def report(s,k):
@@ -225,6 +360,17 @@ def tools(k,s):
   host=panel()
   if not re.fullmatch('[a-zA-Z0-9.-]+',host):raise ValueError('Domínio indisponível')
   print(run('curl','-fsS','--max-time','10','-o','/dev/null','-w','HTTPS: %{http_code} em %{time_total}s','https://'+host+'/'))
+ elif k==21:
+  if input('Teste Cloudflare • cerca de 14 MB. Iniciar? [s/N] > ').lower()=='s':speedtest()
+ elif k in (22,23):configure_bot('status' if k==22 else 'teste')
+ elif k==24:
+  import socket
+  host=input('Domínio [painel] > ').strip() or panel()
+  if not re.fullmatch('[a-zA-Z0-9.-]{1,253}',host):raise ValueError('Domínio inválido')
+  print(*sorted({a[4][0] for a in socket.getaddrinfo(host,None)}),sep='\n')
+ elif k==25:print(run('ssh-keygen','-lf','/etc/ssh/ssh_host_ed25519_key.pub'))
+ elif k==26:
+  print(run('journalctl','--no-pager','-n','20','-u','vpsmx-web','-u','vx-guard','-u','vx-telegram-status','-u','vx-telegram-teste'))
  else:print('Opção inválida.')
 
 def interactive(lock):

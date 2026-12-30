@@ -34,7 +34,7 @@ O IPv4 de exemplo é reservado e precisa ser trocado. As portas 80, 443 e 8963 d
 
 ## Menu interativo
 
-Execute `sudo menu`. Use 01 a 09 para administrar contas, 10 para consultar modos, 11 a 19 para ferramentas, 20 para atualizar a tela e 00 para sair. O limite conta sessões SSH simultâneas. O monitor mostra uma consulta instantânea. O tráfego mostra a taxa por interface durante um segundo. O CSV fica em `/var/lib/vpsmx` com acesso restrito e sem senhas.
+Execute `sudo menu`. Use 01 a 09 para administrar contas, 10 para consultar modos, 11 a 19 para ferramentas, 20 para atualizar a tela, 21 a 26 para rede e Telegram e 00 para sair. O limite conta sessões SSH simultâneas. O monitor mostra uma consulta instantânea. O tráfego mostra a taxa por interface durante um segundo. O CSV fica em `/var/lib/vpsmx` com acesso restrito e sem senhas.
 
 Para atualizar apenas o comando de terminal em uma instalação do VPS Manager X com painel e limites, saia do menu atual e execute
 
@@ -43,6 +43,26 @@ curl -fsSL https://raw.githubusercontent.com/Fabricio94Bz/VPS-MANAGER-X/main/ins
 ~~~
 
 A versão anterior fica em `/opt/vpsmx/menu.anterior`. Para restaurar, execute `sudo install -m755 /opt/vpsmx/menu.anterior /usr/local/sbin/menu`. A atualização preserva o painel, os serviços e as contas.
+
+## Rede e Telegram no terminal
+
+| Opção | Função |
+|---|---|
+| 21 | Speedtest com [Cloudflare](https://github.com/cloudflare/speedtest). Mede a conexão da VPS até a Cloudflare, com cerca de 14 MB por execução. A latência é HTTP e o resultado varia conforme a rota. |
+| 22 | Bot de monitoramento. Use /status para recursos e contagem de contas ou /online para sessões por usuário. |
+| 23 | Bot de testes. Use /teste para criar um acesso SSH de 15 minutos com limite de uma sessão. |
+| 24 | Consulta DNS do painel ou de outro domínio. |
+| 25 | Impressão digital da chave pública SSH Ed25519. |
+| 26 | Últimos eventos dos serviços web, guarda de sessões e bots. |
+
+### Configuração opcional dos bots
+
+1. Crie dois bots exclusivos no [BotFather](https://t.me/BotFather) com /newbot. Você também pode configurar apenas um deles. Cada bot exige um token próprio, sem webhook e sem outro processo consultando atualizações.
+2. Entre na VPS por SSH, abra `sudo menu` e selecione 22 ou 23. Escolha 1, informe seu ID numérico de usuário Telegram e cole o token no campo oculto. Verifique o nome do bot e o ID antes de confirmar com SIM. Nunca compartilhe o token.
+3. Abra uma conversa privada com cada bot e envie /start. Somente o ID autorizado pode usar os comandos. Para consultar o estado, escolha 3 no submenu. Para desligar e desabilitar o início automático, escolha 2. A configuração permanece salva. Revogue o token no BotFather se perder o acesso.
+4. O gerador permite um pedido por minuto e até 30 contas com prefixo vx_tg_, incluindo vencidas. Revise as contas com 09 e 15. Remova as antigas com 03. O login temporário passa pela API do Telegram. Evite compartilhar a conversa.
+
+Os bots começam desativados. Cada um usa uma conta de serviço separada, uma regra sudo específica e uma credencial local protegida em /etc/vpsmx-telegram. A comunicação é de saída por HTTPS com a [API do Telegram](https://core.telegram.org/bots/api). Não abra portas extras. Para testar a lógica sem tokens no Ubuntu, execute `python3 tests/telegram.py`.
 
 ## Operação
 
