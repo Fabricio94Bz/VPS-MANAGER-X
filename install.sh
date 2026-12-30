@@ -871,6 +871,57 @@ mv /etc/pam.d/sshd.vxnew /etc/pam.d/sshd
 fi
 menu status
 VPSMX_FILE_END
+cat > udpgw.sh <<'VPSMX_FILE_END'
+set -eu
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export DEBIAN_FRONTEND=noninteractive
+# badvpn-udpgw em 127.0.0.1:7300, o padrão de UDP do aplicativo.
+rev=07268f02706e78e282e19641b5d1d41e8e89bf31
+fw=/opt/vpsmx/firewall
+test -x "$fw"
+if ! grep -q 'VXUDPGW' "$fw";then
+ cp -p "$fw" /opt/vpsmx/firewall.antes-udpgw
+ cat >>"$fw" <<'EOF'
+# VXUDPGW: contas vpsmx alcançam apenas o udpgw local.
+args=(-p tcp -m owner --gid-owner vpsmx -d 127.0.0.1/32 --dport 7300 -j ACCEPT)
+iptables -w -C OUTPUT "${args[@]}" 2>/dev/null || iptables -w -I OUTPUT 1 "${args[@]}"
+EOF
+fi
+if ss -Hlnt '( sport = :7300 )' | grep -q .;then
+ if ! ss -Hlntp '( sport = :7300 )' | grep -q badvpn-udpgw;then echo 'Porta 7300 ocupada por outro serviço.' >&2;exit 1;fi
+ echo 'badvpn-udpgw já ativo na porta 7300. Mantido.'
+else
+ if [ ! -x /usr/local/bin/badvpn-udpgw ];then
+  apt-get install -y --no-install-recommends cmake build-essential git ca-certificates
+  src=$(mktemp -d)
+  git -C "$src" init -q
+  git -C "$src" fetch -q --depth 1 https://github.com/ambrop72/badvpn.git "$rev"
+  git -C "$src" checkout -q FETCH_HEAD
+  [ "$(git -C "$src" rev-parse HEAD)" = "$rev" ]
+  cmake -S "$src" -B "$src/build" -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1 -DCMAKE_INSTALL_PREFIX=/usr/local >/dev/null
+  make -s -C "$src/build" -j"$(nproc)" install >/dev/null
+  rm -rf -- "$src"
+ fi
+ cat >/etc/systemd/system/vx-udpgw.service <<'EOF'
+[Unit]
+Description=VPS Manager X UDP gateway
+After=network.target
+[Service]
+ExecStart=/usr/local/bin/badvpn-udpgw --listen-addr 127.0.0.1:7300 --max-clients 500 --max-connections-for-client 20 --loglevel warning
+Restart=always
+DynamicUser=yes
+NoNewPrivileges=yes
+MemoryMax=128M
+[Install]
+WantedBy=multi-user.target
+EOF
+ systemctl daemon-reload
+ systemctl enable --now vx-udpgw.service
+fi
+systemctl restart vpsmx-firewall.service
+iptables -w -C OUTPUT -p tcp -m owner --gid-owner vpsmx -d 127.0.0.1/32 --dport 7300 -j ACCEPT
+echo 'UDP via udpgw liberado em 127.0.0.1:7300.'
+VPSMX_FILE_END
 cat > transportes.sh <<'VPSMX_FILE_END'
 #!/bin/bash
 set -euo pipefail
@@ -1057,7 +1108,7 @@ printf '{"op":"status"}'|sudo -u vxweb sudo -n /usr/local/sbin/vx-action >/dev/n
 VPSMX_FILE_END
 check(){
  python3 -I -m py_compile manager helper guard web.py
- for f in base.sh limits.sh site.sh transportes.sh; do bash -n "$f"; done
+ for f in base.sh limits.sh site.sh transportes.sh udpgw.sh; do bash -n "$f"; done
 }
 if [[ ${1:-} == --check ]]; then
  check
@@ -1089,34 +1140,93 @@ oracle_web(){
   iptables -w -I INPUT "$pos" "${args[@]}"
  fi
 }
-complete_install(){
- [[ $1 == --completo ]] || return 0
- local domain cert
- domain=$(cat /etc/vpsmx-domain)
- echo "Aguardando certificado HTTPS de $domain (até 3 minutos)..."
+wait_cert(){
+ local domain=$1 cert
+ echo "Aguardando certificado HTTPS de $domain (até 3 minutos)..." >&2
  for ((i=0;i<60;i++)); do
   cert=$(find /var/lib/caddy -name "$domain.crt" -print -quit)
-  if [[ -s $cert && -s ${cert%.crt}.key ]]; then
-   bash "$tmp/transportes.sh"
-   echo "Extensão de transportes instalada. Confira os serviços no painel."
-   return 0
-  fi
+  if [[ -s $cert && -s ${cert%.crt}.key ]]; then printf '%s\n' "$cert"; return 0; fi
   sleep 3
  done
- die 'Painel instalado, mas o certificado ainda não está disponível. Confira DNS, TCP 80/443 e Caddy. Repita o comando com --completo.'
+ return 1
 }
-mode=${1:-base}
-if [[ $mode == --atualizar-menu || $mode == --atualizar-painel ]]; then
- target=/usr/local/sbin/menu
- [[ -s /etc/vpsmx-domain && -x $target && -d /opt/vpsmx/limits && -d /var/lib/vpsmx ]] || die 'Requer VPS Manager X com painel e limites instalado.'
- ip=$(python3 -I - "$target" <<'PY'
+complete_install(){
+ [[ $1 == --completo ]] || return 0
+ wait_cert "$(cat /etc/vpsmx-domain)" >/dev/null || die 'Painel instalado, mas o certificado ainda não está disponível. Confira DNS, TCP 80/443 e Caddy. Se o Caddy registrar rateLimited, troque o domínio com --dominio. Repita o comando com --completo.'
+ bash "$tmp/transportes.sh"
+ echo "Extensão de transportes instalada. Confira os serviços no painel."
+}
+installed_ip(){
+ python3 -I - /usr/local/sbin/menu <<'PY'
 import ipaddress,re,sys
 from pathlib import Path
 m=re.search(r'Servidor ([0-9.]+):22',Path(sys.argv[1]).read_text())
 if not m:sys.exit('IP do menu anterior não identificado.')
 print(ipaddress.IPv4Address(m[1]))
 PY
- )
+}
+change_domain(){
+ local new=${1,,} old ip cert p
+ [[ -s /etc/vpsmx-domain && -f /opt/vpsmx-web/web.py && -f /etc/caddy/Caddyfile ]] || die 'Requer VPS Manager X com painel instalado.'
+ old=$(cat /etc/vpsmx-domain)
+ [[ $new != "$old" ]] || die "O painel já usa $old."
+ ip=$(installed_ip)
+ python3 -I - "$ip" "$new" <<'PY'
+import sys,re,socket
+ip,host=sys.argv[1:]
+if len(host)>253 or not re.fullmatch(r'[a-z0-9][a-z0-9.-]*[a-z0-9]',host) or '..' in host:sys.exit('Domínio inválido.')
+if ip not in socket.gethostbyname_ex(host)[2]:sys.exit("O domínio precisa apontar para o IPv4 da VPS.")
+PY
+ install -d -m700 /opt/vpsmx/dominio-anterior
+ cp -p /etc/vpsmx-domain /opt/vpsmx-web/web.py /etc/caddy/Caddyfile /opt/vpsmx/dominio-anterior/
+ python3 -I - "$old" "$new" <<'PY'
+import sys
+from pathlib import Path
+old,new=sys.argv[1:]
+for path,a,b in [('/opt/vpsmx-web/web.py',"host='%s'"%old,"host='%s'"%new),('/etc/caddy/Caddyfile',old+' {',new+' {')]:
+ f=Path(path);s=f.read_text()
+ if s.count(a)!=1:sys.exit('Configuração inesperada em '+path+'. Nada foi alterado.')
+ Path(path+'.vx-new').write_text(s.replace(a,b))
+PY
+ caddy validate --config /etc/caddy/Caddyfile.vx-new --adapter caddyfile >/dev/null
+ chmod --reference=/etc/caddy/Caddyfile /etc/caddy/Caddyfile.vx-new
+ chmod --reference=/opt/vpsmx-web/web.py /opt/vpsmx-web/web.py.vx-new
+ mv -f /opt/vpsmx-web/web.py.vx-new /opt/vpsmx-web/web.py
+ mv -f /etc/caddy/Caddyfile.vx-new /etc/caddy/Caddyfile
+ printf '%s\n' "$new" >/etc/vpsmx-domain
+ access_domain=$new
+ systemctl restart vpsmx-web
+ systemctl reload caddy
+ echo "Domínio alterado de $old para $new. Cópias em /opt/vpsmx/dominio-anterior."
+ cert=$(wait_cert "$new") || die 'Domínio alterado, mas o certificado ainda não está disponível. Confira DNS, TCP 80/443 e os logs do Caddy.'
+ if [[ -e /etc/systemd/system/vx-cert.path ]]; then
+  for p in 8443 9443; do
+   printf '[Service]\nLoadCredential=cert:%s\nLoadCredential=key:%s\n' "$cert" "${cert%.crt}.key" > /etc/systemd/system/vx-relay@$p.service.d/cert.conf
+  done
+  printf '[Path]\nPathChanged=%s\nPathChanged=%s\n[Install]\nWantedBy=multi-user.target\n' "$cert" "${cert%.crt}.key" >/etc/systemd/system/vx-cert.path
+  systemctl daemon-reload
+  systemctl restart vx-cert.path
+  systemctl try-restart vx-relay@8080 vx-relay@8443 vx-relay@9443
+  echo 'Transportes atualizados para o novo certificado.'
+ else
+  echo 'Para instalar os transportes 8080, 8443 e 9443, repita o comando com --completo.'
+ fi
+}
+mode=${1:-base}
+if [[ $mode == --dominio ]]; then
+ [[ -n ${2:-} ]] || die 'Use --dominio novo.dominio.com'
+ change_domain "$2"
+ exit 0
+fi
+if [[ $mode == --udpgw ]]; then
+ [[ -s /etc/vpsmx-domain && -x /opt/vpsmx/firewall ]] || die 'Requer VPS Manager X com painel instalado.'
+ bash udpgw.sh
+ exit 0
+fi
+if [[ $mode == --atualizar-menu || $mode == --atualizar-painel ]]; then
+ target=/usr/local/sbin/menu
+ [[ -s /etc/vpsmx-domain && -x $target && -d /opt/vpsmx/limits && -d /var/lib/vpsmx ]] || die 'Requer VPS Manager X com painel e limites instalado.'
+ ip=$(installed_ip)
  sed -i "s/__IP__/$ip/g" manager
  python3 -I -m py_compile manager
  if [[ $mode == --atualizar-painel ]]; then
@@ -1161,7 +1271,7 @@ PATCH
  echo 'Menu atualizado. Abra uma nova sessão com sudo menu.'
  exit 0
 fi
-[[ $mode == base || $mode == --completo ]] || die 'Use --check, --atualizar-menu, --atualizar-painel ou --completo.'
+[[ $mode == base || $mode == --completo ]] || die 'Use --check, --atualizar-menu, --atualizar-painel, --completo, --udpgw ou --dominio novo.dominio.com.'
 if [[ -s /etc/vpsmx-domain ]]; then
  oracle_web
  access_domain=$(cat /etc/vpsmx-domain)
@@ -1209,6 +1319,7 @@ install -m600 manager guard helper index.html x.js /opt/vpsmx/limits/
 cp -p /etc/pam.d/sshd /opt/vpsmx/pam.before
 cp -p /etc/caddy/Caddyfile /opt/vpsmx/Caddyfile.before
 bash base.sh
+bash udpgw.sh
 password=$(python3 -I -c 'import secrets;print(secrets.token_urlsafe(24))')
 (umask 077; printf %s "$password" | python3 -I -c 'import sys;from werkzeug.security import generate_password_hash as h;print(h(sys.stdin.read()))' >/etc/vpsmx-web.hash)
 access_secret=$password
