@@ -2,10 +2,40 @@
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#152744;font:15px/1.5 system-ui,sans-serif}button,input,select{font:inherit;border-radius:10px;padding:11px 15px;border:1px solid #d9e1eb;color:inherit;background:white;max-width:100%}button{cursor:pointer;font-weight:600}button:hover{filter:brightness(.94)}button:disabled{opacity:.5}.primary{background:#2056d8;color:white;border:none}header{background:#102342;color:white}nav,main{max-width:1120px;margin:auto;padding:20px 5%}nav,aside,.line,section,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between}nav b{letter-spacing:1px}i{font-style:normal;background:#65f0d2;color:#102342;border-radius:9px;padding:5px 10px;margin-right:8px;font-size:20px;font-weight:900}#exit{background:none;border-color:#607293;color:white}main{padding-top:40px}h1,h2,p{margin:0 0 8px}h1{font-size:30px;letter-spacing:-1px}small,p{color:#60718a}article,dialog,#login,.box{background:white;border:1px solid #dfe6ef;border-radius:18px;padding:22px;box-shadow:0 4px 16px #16305406}article{flex:1}strong{display:block;font-size:27px}section{margin:24px 0}.box{padding:0;overflow:hidden}aside,.line,footer,details{padding:16px 20px}.line,footer{border-top:1px solid #e6ebf2}.line>div{overflow-wrap:anywhere;flex:1;min-width:115px}.line small,label{display:block}.pill{color:#08765c;background:#e0f8f0;padding:4px 10px;border-radius:50px;font-size:13px}.off{color:#9d431b;background:#fff0db}#login,dialog{width:min(420px,92%);margin:10vh auto;padding:30px;color:inherit}dialog{max-height:83vh;margin:auto}dialog::backdrop{background:#091f42a6}label{margin:16px 0}label input,#login button{display:block;width:100%;margin-top:6px}summary{cursor:pointer;font-weight:bold}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}#msg,#error,#bad{color:#ad331f;overflow-wrap:anywhere}.danger{color:#b32238}#ops{display:grid;gap:9px}#key{padding:14px;background:#edf4ff;overflow-wrap:anywhere;user-select:all}#login small{letter-spacing:2px;color:#2056d8;font-weight:bold}[hidden]{display:none!important}
 @media(max-width:660px){input,select{font-size:16px}dialog label{margin:10px 0}dialog{max-height:88dvh}main{padding:24px 4%}article{padding:12px;flex:1 0 42%}.line>div{flex:1 0 40%}.line button,aside input{width:100%}aside,.line{padding:15px}h1{font-size:25px}aside select{flex:1}dialog{padding:20px}}
+/* VXTOOLS-BEGIN */
+#tools{margin:0 0 18px;padding:0}
+#tools>summary{padding:18px 20px;font-size:17px;font-weight:700;cursor:pointer}
+#tools summary span{display:block;font-size:13px;color:#546986;margin:4px 0 0 18px;font-weight:400}
+.toolgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,325px),1fr));background:#e2eaf4;gap:1px;border-top:1px solid #e2eaf4}
+.toolcard{padding:18px;background:white;min-width:0}
+.toolcard h2{font-size:19px;margin:5px 0}
+.toolcard small{color:#2056d8;font-weight:700;letter-spacing:1px}
+.toolcard input{display:block;width:100%;margin:4px 0 10px}
+.toolcard button{margin:5px 4px 0 0;min-height:46px}
+.toolcard output:not(:empty){display:block;margin-top:10px;white-space:pre-wrap;overflow-wrap:anywhere;background:#edf5ff;border-radius:12px;padding:12px;max-height:260px;overflow:auto;font-size:14px;font-variant-numeric:tabular-nums}
+.toolcard output[data-error]{background:#fff1ea;color:#962d15}
+.toolcard details{padding:10px 0 0}
+.toolcard summary{cursor:pointer;font-weight:600;padding:8px 0}
+@media(max-width:500px){.toolcard button{width:100%}}
+/* VXTOOLS-END */
 </style>
 <header><nav><b><i>X</i> VPS MANAGER</b><button id="exit" hidden>Sair</button></nav></header>
 <form id="login" hidden><small>ACESSO ADMINISTRATIVO</small><h1>Entrar no painel</h1><p>Gerencie as contas do SecondVPN.</p><input hidden autocomplete="username" value="admin"><label>Senha de administrador<input id="pw" type="password" autocomplete="current-password" required></label><p id="bad" role="alert"></p><button class="primary">Entrar</button></form>
 <main hidden id="panel"><aside style="padding:0"><div><h1>Contas VPN</h1><p>__IP__ · Ubuntu 24.04</p></div><button id="trial">Teste por minutos</button><button class="primary" id="add">＋ Criar conta</button></aside>
-<section id="cards"></section><div class="box"><aside><input type="search" placeholder="Buscar conta" aria-label="Buscar conta" id="search"><select id="filter" aria-label="Estado"><option value="">Todos os estados</option><option>Ativo</option><option>Bloqueado</option><option>Vencido</option></select><button id="refresh">Atualizar</button></aside><div id="rows"></div><footer><small id="stamp"></small><small>Vencimento à meia-noite UTC</small></footer></div>
+<section id="cards"></section>
+<!-- VXTOOLS-BEGIN -->
+<details class="box" id="tools">
+<summary>Ferramentas da VPS <span>Rede · Telegram · Histórico</span></summary>
+<div class="toolgrid">
+<div class="toolcard"><small>01 / REDE</small><h2>Speedtest</h2><p>Conexão da VPS à Cloudflare. Cada teste usa cerca de 14 MB.</p>
+<button class="primary" id="speed">Medir velocidade</button><output id="speedOut"></output></div>
+<div class="toolcard"><small>02 / REDE</small><h2>Consulta DNS</h2>
+<form id="dnsForm"><label>Domínio<input id="dnsHost" placeholder="Domínio do painel" autocapitalize="none" maxlength="253"></label><button>Consultar DNS</button></form><output id="dnsOut"></output></div>
+<div id="statusBot" class="toolcard"></div><div id="testeBot" class="toolcard"></div>
+<div class="toolcard"><small>05 / SEGURANÇA</small><h2>Identidade SSH</h2><p>Compare a impressão digital Ed25519 com a exibida no aplicativo.</p><button id="ssh">Ver impressão digital</button><output id="sshOut"></output></div>
+<div class="toolcard"><small>06 / SISTEMA</small><h2>Histórico de serviços</h2><p>Últimos 25 eventos resumidos, em UTC.</p><button id="logs">Consultar eventos</button><output id="logsOut"></output></div>
+</div></details>
+<!-- VXTOOLS-END -->
+<div class="box"><aside><input type="search" placeholder="Buscar conta" aria-label="Buscar conta" id="search"><select id="filter" aria-label="Estado"><option value="">Todos os estados</option><option>Ativo</option><option>Bloqueado</option><option>Vencido</option></select><button id="refresh">Atualizar</button></aside><div id="rows"></div><footer><small id="stamp"></small><small>Vencimento à meia-noite UTC</small></footer></div>
 <details><summary>Atividade recente</summary><pre id="events"></pre></details></main><p id="msg" role="alert"></p>
 <dialog id="dlg"><aside style="padding:0"><h2 id="title"></h2><button id="close" aria-label="Fechar">×</button></aside><p id="hint"></p><div id="ops"></div><form id="edit"><label id="userlabel">Nome da conta<input id="user" pattern="vx_[a-z0-9_]{1,24}" maxlength="27" required></label><label id="dayslabel"><span id="unit">Dias de validade</span><input id="days" type="number" min="1" max="3650" required></label><label id="caplabel">Dispositivos simultâneos<input type="number" id="cap" min="0" max="100" required><small>Uma sessão SSH por vaga. Use 0 para deixar sem limite.</small></label><p id="error" role="alert"></p><button id="save" class="primary">Confirmar</button></form><div id="secret" hidden><pre id="key"></pre><button id="copy">Copiar acesso</button></div></dialog><script src="/x.js"></script></html>

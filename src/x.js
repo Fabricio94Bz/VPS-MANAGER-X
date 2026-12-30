@@ -2,7 +2,7 @@ const $=id=>document.getElementById(id),txt=(id,t)=>$(id).textContent=t,show=(id
 let policies={},data=[],op,u,busy=false;
 const labels={teste:'Criar teste',limite:'Alterar limite',criar:'Criar conta',renovar:'Renovar',bloquear:'Bloquear',liberar:'Desbloquear',senha:'Nova senha',remover:'Excluir'};
 async function api(op,extra={}){
- const r=await fetch('/api',{method:'POST',signal:AbortSignal.timeout(12000),headers:{'Content-Type':'application/json'},body:JSON.stringify({op,...extra})});
+ const r=await fetch('/api',{method:'POST',signal:AbortSignal.timeout(op==='tool'?25000:12000),headers:{'Content-Type':'application/json'},body:JSON.stringify({op,...extra})});
  if(r.status===401){show('login',true);show('panel',false);show('exit',false);$('dlg').close();data=[];txt('rows','');txt('events','');if(op==='status')return}
  const d=await r.json();if(!r.ok)throw Error(d.error);return d
 }
@@ -51,3 +51,51 @@ $('close').onclick=()=>$('dlg').close();$('trial').onclick=()=>action('teste');$
 $('copy').onclick=async()=>{await navigator.clipboard.writeText($('key').textContent);txt('copy','Copiado')};
 $('exit').onclick=async()=>{try{await api('logout');location.reload()}catch(e){txt('stamp','Sem conexão. Reconecte e toque em Sair novamente.')}};$('search').oninput=render;$('filter').onchange=render;$('refresh').onclick=refresh;refresh()
 setInterval(()=>{if(!document.hidden&&!$('panel').hidden&&!$('dlg').open&&!busy)refresh()},20000);
+
+// VXTOOLS-BEGIN
+;(()=>{
+ const tools=$('tools');
+ function reset(){
+  tools.open=false;
+  tools.querySelectorAll('input').forEach(el=>el.value='');
+  tools.querySelectorAll('output').forEach(el=>el.textContent='');
+ }
+ new MutationObserver(()=>{if($('panel').hidden)reset()}).observe($('panel'),{attributes:true,attributeFilter:['hidden']});
+ async function call(card,payload){
+  const out=card.querySelector('output');
+  const controls=card.querySelectorAll('input,button');
+  controls.forEach(b=>b.disabled=true);
+  out.removeAttribute('data-error');out.textContent=payload.tool==='speed'?'Medindo a conexão…':'Consultando…';
+  try{
+   const d=await api('tool',payload);
+   if(d.error)throw Error(d.error);
+   if(!$('panel').hidden)out.textContent=d.text;
+   return d;
+  }catch(e){
+   if(!$('panel').hidden){out.textContent=e.name==='Error'?e.message:'Sem resposta. Tente novamente.';out.setAttribute('data-error','')}
+  }finally{controls.forEach(b=>b.disabled=false)}
+ }
+ for(const tool of ['speed','ssh','logs'])$(tool).onclick=()=>call($(tool).parentElement,{tool});
+ $('dnsForm').onsubmit=e=>{e.preventDefault();call(e.target.parentElement,{tool:'dns',host:$('dnsHost').value.trim()})};
+ for(const role of ['status','teste']){
+  const card=$(role+'Bot'),monitor=role==='status';
+  card.innerHTML='<small>'+(monitor?'03':'04')+' / TELEGRAM</small><h2>'+(monitor?'Bot de monitoramento':'Bot de testes SSH')+'</h2><p>'+(monitor?'/status e /online mostram o uso da VPS.':'/teste gera acesso por 15 minutos com uma sessão.')+'</p><button>Ver estado</button><button hidden></button><output aria-live="polite"></output><details><summary>Configurar bot</summary><form autocomplete="off"><label>Seu ID numérico do Telegram<input name="owner" required inputmode="numeric" pattern="[1-9][0-9]{0,15}"></label><label>Token do BotFather<input type="password" autocomplete="new-password" name="key" required maxlength="100"></label><p>Use um bot exclusivo e seu próprio ID. Só esse usuário terá acesso.</p><button class="primary">Salvar e ativar</button></form></details>';
+  const [check,toggle]=card.querySelectorAll('button'),form=card.querySelector('form');
+  async function bot(action,extra={}){
+   const d=await call(card,{tool:'bot',role,action,...extra});
+   if(!d)return;
+   if(action==='configure'){form.reset();card.querySelector('details').open=false;toggle.hidden=true;return}
+   toggle.hidden=!d.configured;toggle.textContent=d.active?'Desligar':'Ligar';
+   toggle.onclick=()=>{if(confirm(toggle.textContent+' este bot?'))bot(d.active?'disable':'enable')};
+  }
+  check.onclick=()=>bot('state');
+  form.onsubmit=e=>{
+   e.preventDefault();
+   const owner=form.elements.owner.value,key=form.elements.key;
+   if(!confirm('Permitir acesso somente ao ID '+owner+' e substituir a configuração deste bot?'))return;
+   const token=key.value.trim();key.value='';bot('configure',{owner,token});
+  };
+  tools.addEventListener('toggle',()=>{if(!tools.open)form.reset()});
+ }
+})();
+// VXTOOLS-END

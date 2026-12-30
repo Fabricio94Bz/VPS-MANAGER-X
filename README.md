@@ -44,6 +44,18 @@ curl -fsSL https://raw.githubusercontent.com/Fabricio94Bz/VPS-MANAGER-X/main/ins
 
 A versão anterior fica em `/opt/vpsmx/menu.anterior`. Para restaurar, execute `sudo install -m755 /opt/vpsmx/menu.anterior /usr/local/sbin/menu`. A atualização preserva o painel, os serviços e as contas.
 
+## Ferramentas no painel web
+
+Após entrar, abra **Ferramentas da VPS** pelo navegador. Você pode medir a velocidade da VPS, consultar DNS, conferir a impressão digital SSH e consultar até 25 mudanças de estado e falhas recentes dos serviços, em UTC. O Speedtest consome cerca de 14 MB na VPS e permite uma medição a cada 30 segundos.
+
+Em cada cartão do Telegram, use **Configurar bot**, informe seu ID numérico e o token exclusivo do BotFather e confirme **Salvar e ativar**. Use somente o endereço HTTPS do seu painel. **Ver estado** mostra a opção de ligar ou desligar um bot configurado. O painel não devolve o token salvo ao navegador.
+
+Para adicionar as ferramentas a uma instalação existente com painel e limites, use o comando abaixo. Ele atualiza também o menu e guarda cópias dos arquivos anteriores em /opt/vpsmx/painel-anterior-*.
+
+~~~bash
+curl -fsSL https://raw.githubusercontent.com/Fabricio94Bz/VPS-MANAGER-X/main/install.sh | sudo bash -s -- --atualizar-painel
+~~~
+
 ## Rede e Telegram no terminal
 
 | Opção | Função |

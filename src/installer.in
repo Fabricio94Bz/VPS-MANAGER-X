@@ -90,7 +90,7 @@ complete_install(){
  die 'Painel instalado, mas o certificado ainda não está disponível. Confira DNS, TCP 80/443 e Caddy. Repita o comando com --completo.'
 }
 mode=${1:-base}
-if [[ $mode == --atualizar-menu ]]; then
+if [[ $mode == --atualizar-menu || $mode == --atualizar-painel ]]; then
  target=/usr/local/sbin/menu
  [[ -s /etc/vpsmx-domain && -x $target && -d /opt/vpsmx/limits && -d /var/lib/vpsmx ]] || die 'Requer VPS Manager X com painel e limites instalado.'
  ip=$(python3 -I - "$target" <<'PY'
@@ -103,13 +103,49 @@ PY
  )
  sed -i "s/__IP__/$ip/g" manager
  python3 -I -m py_compile manager
+ if [[ $mode == --atualizar-painel ]]; then
+  python3 -I - <<'PATCH'
+from pathlib import Path
+import re,shutil,tempfile
+base=Path('/opt/vpsmx-web')
+backup=Path(tempfile.mkdtemp(prefix='painel-anterior-',dir='/opt/vpsmx'))
+files=[(base/'index.html','index.html',[('<!--','-->'),('/*','*/')]),(base/'x.js','x.js',[('//','')]),(Path('/usr/local/sbin/vx-action'),'helper',[('#','')])]
+staged=[]
+for dest,source,markers in files:
+ old=dest.read_text()
+ new=Path(source).read_text()
+ for start,end in markers:
+  a=(start+' VXTOOLS-BEGIN '+end).rstrip()
+  b=(start+' VXTOOLS-END '+end).rstrip()
+  block=a+new.split(a,1)[1].split(b,1)[0]+b
+  if a in old:
+   old=old.split(a,1)[0]+block+old.split(b,1)[1]
+  else:
+   marker={'<!--':'<section id="cards"></section>','/*':'</style>','#':"op=data['op']"}.get(start)
+   if not marker:old+='\n'+block+'\n'
+   else:
+    if old.count(marker)!=1:raise SystemExit('Painel incompatível.')
+    old=old.replace(marker,block+'\n'+marker if start=='/*' else marker+'\n'+block)
+ if source=='helper':compile(old,'helper','exec')
+ if source=='x.js':old=old.replace('timeout(12000)',"timeout(op==='tool'?25000:12000)")
+ shutil.copy2(dest,backup/dest.name)
+ temp=dest.with_name(dest.name+'.vx-new')
+ temp.write_text(old)
+ temp.chmod(0o755 if source=='helper' else 0o644)
+ staged.append((temp,dest))
+shutil.copy2('/usr/local/sbin/menu',backup/'menu')
+print('Backup:',backup)
+for temp,dest in reversed(staged):temp.replace(dest)
+PATCH
+ fi
  install -m600 "$target" /opt/vpsmx/menu.anterior
  install -m755 manager "$target.novo"
  mv -f "$target.novo" "$target"
+ if [[ $mode == --atualizar-painel ]]; then echo 'Ferramentas instaladas. Recarregue o painel.';fi
  echo 'Menu atualizado. Abra uma nova sessão com sudo menu.'
  exit 0
 fi
-[[ $mode == base || $mode == --completo ]] || die 'Use --check, --atualizar-menu ou --completo.'
+[[ $mode == base || $mode == --completo ]] || die 'Use --check, --atualizar-menu, --atualizar-painel ou --completo.'
 if [[ -s /etc/vpsmx-domain ]]; then
  oracle_web
  access_domain=$(cat /etc/vpsmx-domain)

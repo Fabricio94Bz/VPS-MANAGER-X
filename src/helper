@@ -2,6 +2,19 @@
 import sys,json,re,subprocess,collections
 data=json.load(sys.stdin)
 op=data['op']
+# VXTOOLS-BEGIN
+if op=='tool':
+ import runpy
+ try:
+  response=runpy.run_path('/usr/local/sbin/menu')['webtool'](data)
+ except ValueError as err:
+  response={'error':str(err) if type(err)==ValueError else 'Dados inválidos.'}
+ except Exception:
+  response={'error':'Serviço indisponível. Verifique a configuração e tente novamente.'}
+ print(json.dumps(response))
+ sys.exit(0)
+# VXTOOLS-END
+
 if op=='status':
  result=json.loads(subprocess.check_output(['/usr/local/sbin/menu','status']))
  with open('/var/lib/vpsmx/eventos') as f:result['events']=list(collections.deque(f,30))[::-1]

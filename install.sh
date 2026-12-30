@@ -134,7 +134,7 @@ def speedtest():
 
 def tg_api(token,method,**data):
  import http.client
- c=http.client.HTTPSConnection('api.telegram.org',timeout=35)
+ c=http.client.HTTPSConnection('api.telegram.org',timeout=35 if method=='getUpdates' else 6)
  try:
   c.request('POST','/bot'+token+'/'+method,json.dumps(data).encode(),{'Content-Type':'application/json'})
   res=json.loads(c.getresponse().read())
@@ -180,23 +180,26 @@ def telegram_test():
  change('teste','vx_tg_'+secrets.token_hex(5),'15','1')
  print('Validade: 15 minutos. Limite: 1 sessão SSH.')
 
-def configure_bot(role):
+def configure_bot(role,web=None):
  import getpass
  if role not in ('status','teste'):raise ValueError('Bot inválido')
  user='vxtg'+role
  unit='vx-telegram-'+role+'.service'
  conf=Path('/etc/vpsmx-telegram')/role
- print('Bot '+role+' • '+('configurado' if conf.exists() else 'sem configuração'))
- action=input('1 Configurar e ligar   2 Desligar   3 Estado   Enter Voltar > ').strip()
- if action=='3':
-  sp.run(['systemctl','is-active',unit]);return
- if action=='2':
-  if conf.exists():run('systemctl','disable','--now',unit)
-  return
- if action!='1':return
- if not sys.stdin.isatty():raise ValueError('Use um terminal interativo.')
- owner=input('Seu ID numérico do Telegram > ').strip()
- token=getpass.getpass('Token do BotFather (oculto) > ').strip()
+ if web is not None:
+  owner,token=web
+ else:
+  print('Bot '+role+' • '+('configurado' if conf.exists() else 'sem configuração'))
+  action=input('1 Configurar e ligar   2 Desligar   3 Estado   Enter Voltar > ').strip()
+  if action=='3':
+   sp.run(['systemctl','is-active',unit]);return
+  if action=='2':
+   if conf.exists():run('systemctl','disable','--now',unit)
+   return
+  if action!='1':return
+  if not sys.stdin.isatty():raise ValueError('Use um terminal interativo.')
+  owner=input('Seu ID numérico do Telegram > ').strip()
+  token=getpass.getpass('Token do BotFather (oculto) > ').strip()
  if not re.fullmatch('[1-9][0-9]{0,15}',owner) or not re.fullmatch('[0-9]{5,15}:[A-Za-z0-9_-]{25,80}',token):raise ValueError('Confira o ID e o token.')
  try:
   bot=tg_api(token,'getMe')
@@ -204,7 +207,7 @@ def configure_bot(role):
  except Exception:raise ValueError('Verifique a rede, o token e se o bot está sem webhook.') from None
  other=conf.with_name('teste' if role=='status' else 'status')
  if other.exists() and other.read_text().split()[0]==token:raise ValueError('Use um token diferente para cada bot.')
- if input('Ativar @'+bot['username']+' para o ID '+owner+'? Digite SIM > ')!='SIM':return
+ if web is None and input('Ativar @'+bot['username']+' para o ID '+owner+'? Digite SIM > ')!='SIM':return
  conf.parent.mkdir(mode=0o700,exist_ok=True)
  if sp.run(['id','-u',user],stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode:
   run('useradd','--system','--no-create-home','-s','/usr/sbin/nologin',user)
@@ -238,6 +241,7 @@ WantedBy=multi-user.target
  run('systemctl','daemon-reload')
  run('systemctl','enable',unit)
  run('systemctl','restart',unit)
+ if web is not None:return bot['username']
  print('Bot ativo. Envie /start na conversa privada.')
 
 def main():
@@ -408,6 +412,64 @@ def interactive(lock):
   except (OSError,ValueError,sp.CalledProcessError) as e:print('Falha:',e)
   input('\nEnter para voltar ao menu > ')
 
+
+def webtool(d):
+ import socket,contextlib,io,signal
+ name=d.get('tool')
+ def deadline(*args):raise TimeoutError()
+ signal.signal(signal.SIGALRM,deadline)
+ signal.alarm(18)
+ if name=='speed':
+  lock=open(root/'speed.lock','a+')
+  try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  except BlockingIOError:raise ValueError('Teste já em andamento.') from None
+  lock.seek(0)
+  if time.time()-float(lock.read() or 0)<30:raise ValueError('Aguarde 30 segundos entre testes.')
+  lock.seek(0);lock.truncate();lock.write(str(time.time()));lock.flush()
+  output=io.StringIO()
+  with contextlib.redirect_stdout(output):speedtest()
+  return dict(text=output.getvalue().strip())
+ if name=='dns':
+  host=d.get('host') or panel()
+  if not isinstance(host,str) or not re.fullmatch(r'(?=.{1,253}$)(?:[a-zA-Z0-9-]{1,63}\.)+[a-zA-Z]{2,63}',host):raise ValueError('Informe um domínio, sem https:// ou porta.')
+  try:ips=sorted({a[4][0] for a in socket.getaddrinfo(host,None)})
+  except socket.gaierror:raise ValueError('Domínio não encontrado.') from None
+  return dict(text=host+'\n'+'\n'.join(ips))
+ if name=='ssh':return dict(text=run('ssh-keygen','-lf','/etc/ssh/ssh_host_ed25519_key.pub'))
+ if name=='logs':
+  units=['vpsmx-web','vx-guard','vx-telegram-status','vx-telegram-teste','caddy']
+  events=run('journalctl','--no-pager','-n','180','-o','json','--output-fields=MESSAGE,_SYSTEMD_UNIT,UNIT',*[x for u in units for x in ('-u',u)])
+  lines=[]
+  for event in events.splitlines():
+   row=json.loads(event)
+   stamp=time.strftime('%d/%m %H:%M',time.gmtime(int(row['__REALTIME_TIMESTAMP'])/1000000))
+   unit=row.get('UNIT',row.get('_SYSTEMD_UNIT','')).removesuffix('.service')
+   msg=str(row.get('MESSAGE',''))
+   label=next((title for key,title in [('failed','Falha'),('error','Erro'),('falha','Falha'),('stopped','Parado'),('starting','Iniciando'),('started','Iniciado'),('reload','Recarga'),('listening','Aguardando conexões'),('stopping','Parando')] if key in msg.lower()),'Evento do serviço')
+   if label=='Evento do serviço':continue
+   line=f'{stamp}  {unit} • {label}'
+   if not lines or lines[-1]!=line:lines.append(line)
+  return dict(text='\n'.join(reversed(lines[-25:])) or 'Nenhuma mudança de estado ou falha recente.')
+ if name=='bot':
+  role=d.get('role')
+  if role not in ('status','teste'):raise ValueError('Bot inválido.')
+  action=d.get('action','state')
+  unit='vx-telegram-'+role+'.service'
+  configured=(Path('/etc/vpsmx-telegram')/role).exists()
+  lock=open(root/'bot.lock','a')
+  fcntl.flock(lock,fcntl.LOCK_EX)
+  if action=='configure':
+   if not isinstance(d.get('owner'),str) or not isinstance(d.get('token'),str):raise ValueError('Preencha os dois campos.')
+   user=configure_bot(role,(d['owner'],d['token']))
+   return dict(text='@'+user+' configurado. Envie /start no Telegram.')
+  if action in ('enable','disable'):
+   if not configured:raise ValueError('Configure o bot primeiro.')
+   run('systemctl',action,'--now',unit)
+  elif action!='state':raise ValueError('Ação inválida.')
+  active=configured and sp.run(['systemctl','is-active','--quiet',unit]).returncode==0
+  return dict(configured=configured,active=active,text='Ativo' if active else 'Desligado' if configured else 'Não configurado')
+ raise ValueError('Ferramenta desconhecida.')
+
 if __name__=='__main__':
  try:main()
  except (KeyboardInterrupt,EOFError):pass
@@ -417,6 +479,19 @@ cat > helper <<'VPSMX_FILE_END'
 import sys,json,re,subprocess,collections
 data=json.load(sys.stdin)
 op=data['op']
+# VXTOOLS-BEGIN
+if op=='tool':
+ import runpy
+ try:
+  response=runpy.run_path('/usr/local/sbin/menu')['webtool'](data)
+ except ValueError as err:
+  response={'error':str(err) if type(err)==ValueError else 'Dados inválidos.'}
+ except Exception:
+  response={'error':'Serviço indisponível. Verifique a configuração e tente novamente.'}
+ print(json.dumps(response))
+ sys.exit(0)
+# VXTOOLS-END
+
 if op=='status':
  result=json.loads(subprocess.check_output(['/usr/local/sbin/menu','status']))
  with open('/var/lib/vpsmx/eventos') as f:result['events']=list(collections.deque(f,30))[::-1]
@@ -526,7 +601,7 @@ const $=id=>document.getElementById(id),txt=(id,t)=>$(id).textContent=t,show=(id
 let policies={},data=[],op,u,busy=false;
 const labels={teste:'Criar teste',limite:'Alterar limite',criar:'Criar conta',renovar:'Renovar',bloquear:'Bloquear',liberar:'Desbloquear',senha:'Nova senha',remover:'Excluir'};
 async function api(op,extra={}){
- const r=await fetch('/api',{method:'POST',signal:AbortSignal.timeout(12000),headers:{'Content-Type':'application/json'},body:JSON.stringify({op,...extra})});
+ const r=await fetch('/api',{method:'POST',signal:AbortSignal.timeout(op==='tool'?25000:12000),headers:{'Content-Type':'application/json'},body:JSON.stringify({op,...extra})});
  if(r.status===401){show('login',true);show('panel',false);show('exit',false);$('dlg').close();data=[];txt('rows','');txt('events','');if(op==='status')return}
  const d=await r.json();if(!r.ok)throw Error(d.error);return d
 }
@@ -575,17 +650,95 @@ $('close').onclick=()=>$('dlg').close();$('trial').onclick=()=>action('teste');$
 $('copy').onclick=async()=>{await navigator.clipboard.writeText($('key').textContent);txt('copy','Copiado')};
 $('exit').onclick=async()=>{try{await api('logout');location.reload()}catch(e){txt('stamp','Sem conexão. Reconecte e toque em Sair novamente.')}};$('search').oninput=render;$('filter').onchange=render;$('refresh').onclick=refresh;refresh()
 setInterval(()=>{if(!document.hidden&&!$('panel').hidden&&!$('dlg').open&&!busy)refresh()},20000);
+
+// VXTOOLS-BEGIN
+;(()=>{
+ const tools=$('tools');
+ function reset(){
+  tools.open=false;
+  tools.querySelectorAll('input').forEach(el=>el.value='');
+  tools.querySelectorAll('output').forEach(el=>el.textContent='');
+ }
+ new MutationObserver(()=>{if($('panel').hidden)reset()}).observe($('panel'),{attributes:true,attributeFilter:['hidden']});
+ async function call(card,payload){
+  const out=card.querySelector('output');
+  const controls=card.querySelectorAll('input,button');
+  controls.forEach(b=>b.disabled=true);
+  out.removeAttribute('data-error');out.textContent=payload.tool==='speed'?'Medindo a conexão…':'Consultando…';
+  try{
+   const d=await api('tool',payload);
+   if(d.error)throw Error(d.error);
+   if(!$('panel').hidden)out.textContent=d.text;
+   return d;
+  }catch(e){
+   if(!$('panel').hidden){out.textContent=e.name==='Error'?e.message:'Sem resposta. Tente novamente.';out.setAttribute('data-error','')}
+  }finally{controls.forEach(b=>b.disabled=false)}
+ }
+ for(const tool of ['speed','ssh','logs'])$(tool).onclick=()=>call($(tool).parentElement,{tool});
+ $('dnsForm').onsubmit=e=>{e.preventDefault();call(e.target.parentElement,{tool:'dns',host:$('dnsHost').value.trim()})};
+ for(const role of ['status','teste']){
+  const card=$(role+'Bot'),monitor=role==='status';
+  card.innerHTML='<small>'+(monitor?'03':'04')+' / TELEGRAM</small><h2>'+(monitor?'Bot de monitoramento':'Bot de testes SSH')+'</h2><p>'+(monitor?'/status e /online mostram o uso da VPS.':'/teste gera acesso por 15 minutos com uma sessão.')+'</p><button>Ver estado</button><button hidden></button><output aria-live="polite"></output><details><summary>Configurar bot</summary><form autocomplete="off"><label>Seu ID numérico do Telegram<input name="owner" required inputmode="numeric" pattern="[1-9][0-9]{0,15}"></label><label>Token do BotFather<input type="password" autocomplete="new-password" name="key" required maxlength="100"></label><p>Use um bot exclusivo e seu próprio ID. Só esse usuário terá acesso.</p><button class="primary">Salvar e ativar</button></form></details>';
+  const [check,toggle]=card.querySelectorAll('button'),form=card.querySelector('form');
+  async function bot(action,extra={}){
+   const d=await call(card,{tool:'bot',role,action,...extra});
+   if(!d)return;
+   if(action==='configure'){form.reset();card.querySelector('details').open=false;toggle.hidden=true;return}
+   toggle.hidden=!d.configured;toggle.textContent=d.active?'Desligar':'Ligar';
+   toggle.onclick=()=>{if(confirm(toggle.textContent+' este bot?'))bot(d.active?'disable':'enable')};
+  }
+  check.onclick=()=>bot('state');
+  form.onsubmit=e=>{
+   e.preventDefault();
+   const owner=form.elements.owner.value,key=form.elements.key;
+   if(!confirm('Permitir acesso somente ao ID '+owner+' e substituir a configuração deste bot?'))return;
+   const token=key.value.trim();key.value='';bot('configure',{owner,token});
+  };
+  tools.addEventListener('toggle',()=>{if(!tools.open)form.reset()});
+ }
+})();
+// VXTOOLS-END
 VPSMX_FILE_END
 cat > index.html <<'VPSMX_FILE_END'
 <!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VPS Manager X</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#152744;font:15px/1.5 system-ui,sans-serif}button,input,select{font:inherit;border-radius:10px;padding:11px 15px;border:1px solid #d9e1eb;color:inherit;background:white;max-width:100%}button{cursor:pointer;font-weight:600}button:hover{filter:brightness(.94)}button:disabled{opacity:.5}.primary{background:#2056d8;color:white;border:none}header{background:#102342;color:white}nav,main{max-width:1120px;margin:auto;padding:20px 5%}nav,aside,.line,section,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between}nav b{letter-spacing:1px}i{font-style:normal;background:#65f0d2;color:#102342;border-radius:9px;padding:5px 10px;margin-right:8px;font-size:20px;font-weight:900}#exit{background:none;border-color:#607293;color:white}main{padding-top:40px}h1,h2,p{margin:0 0 8px}h1{font-size:30px;letter-spacing:-1px}small,p{color:#60718a}article,dialog,#login,.box{background:white;border:1px solid #dfe6ef;border-radius:18px;padding:22px;box-shadow:0 4px 16px #16305406}article{flex:1}strong{display:block;font-size:27px}section{margin:24px 0}.box{padding:0;overflow:hidden}aside,.line,footer,details{padding:16px 20px}.line,footer{border-top:1px solid #e6ebf2}.line>div{overflow-wrap:anywhere;flex:1;min-width:115px}.line small,label{display:block}.pill{color:#08765c;background:#e0f8f0;padding:4px 10px;border-radius:50px;font-size:13px}.off{color:#9d431b;background:#fff0db}#login,dialog{width:min(420px,92%);margin:10vh auto;padding:30px;color:inherit}dialog{max-height:83vh;margin:auto}dialog::backdrop{background:#091f42a6}label{margin:16px 0}label input,#login button{display:block;width:100%;margin-top:6px}summary{cursor:pointer;font-weight:bold}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}#msg,#error,#bad{color:#ad331f;overflow-wrap:anywhere}.danger{color:#b32238}#ops{display:grid;gap:9px}#key{padding:14px;background:#edf4ff;overflow-wrap:anywhere;user-select:all}#login small{letter-spacing:2px;color:#2056d8;font-weight:bold}[hidden]{display:none!important}
 @media(max-width:660px){input,select{font-size:16px}dialog label{margin:10px 0}dialog{max-height:88dvh}main{padding:24px 4%}article{padding:12px;flex:1 0 42%}.line>div{flex:1 0 40%}.line button,aside input{width:100%}aside,.line{padding:15px}h1{font-size:25px}aside select{flex:1}dialog{padding:20px}}
+/* VXTOOLS-BEGIN */
+#tools{margin:0 0 18px;padding:0}
+#tools>summary{padding:18px 20px;font-size:17px;font-weight:700;cursor:pointer}
+#tools summary span{display:block;font-size:13px;color:#546986;margin:4px 0 0 18px;font-weight:400}
+.toolgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,325px),1fr));background:#e2eaf4;gap:1px;border-top:1px solid #e2eaf4}
+.toolcard{padding:18px;background:white;min-width:0}
+.toolcard h2{font-size:19px;margin:5px 0}
+.toolcard small{color:#2056d8;font-weight:700;letter-spacing:1px}
+.toolcard input{display:block;width:100%;margin:4px 0 10px}
+.toolcard button{margin:5px 4px 0 0;min-height:46px}
+.toolcard output:not(:empty){display:block;margin-top:10px;white-space:pre-wrap;overflow-wrap:anywhere;background:#edf5ff;border-radius:12px;padding:12px;max-height:260px;overflow:auto;font-size:14px;font-variant-numeric:tabular-nums}
+.toolcard output[data-error]{background:#fff1ea;color:#962d15}
+.toolcard details{padding:10px 0 0}
+.toolcard summary{cursor:pointer;font-weight:600;padding:8px 0}
+@media(max-width:500px){.toolcard button{width:100%}}
+/* VXTOOLS-END */
 </style>
 <header><nav><b><i>X</i> VPS MANAGER</b><button id="exit" hidden>Sair</button></nav></header>
 <form id="login" hidden><small>ACESSO ADMINISTRATIVO</small><h1>Entrar no painel</h1><p>Gerencie as contas do SecondVPN.</p><input hidden autocomplete="username" value="admin"><label>Senha de administrador<input id="pw" type="password" autocomplete="current-password" required></label><p id="bad" role="alert"></p><button class="primary">Entrar</button></form>
 <main hidden id="panel"><aside style="padding:0"><div><h1>Contas VPN</h1><p>__IP__ · Ubuntu 24.04</p></div><button id="trial">Teste por minutos</button><button class="primary" id="add">＋ Criar conta</button></aside>
-<section id="cards"></section><div class="box"><aside><input type="search" placeholder="Buscar conta" aria-label="Buscar conta" id="search"><select id="filter" aria-label="Estado"><option value="">Todos os estados</option><option>Ativo</option><option>Bloqueado</option><option>Vencido</option></select><button id="refresh">Atualizar</button></aside><div id="rows"></div><footer><small id="stamp"></small><small>Vencimento à meia-noite UTC</small></footer></div>
+<section id="cards"></section>
+<!-- VXTOOLS-BEGIN -->
+<details class="box" id="tools">
+<summary>Ferramentas da VPS <span>Rede · Telegram · Histórico</span></summary>
+<div class="toolgrid">
+<div class="toolcard"><small>01 / REDE</small><h2>Speedtest</h2><p>Conexão da VPS à Cloudflare. Cada teste usa cerca de 14 MB.</p>
+<button class="primary" id="speed">Medir velocidade</button><output id="speedOut"></output></div>
+<div class="toolcard"><small>02 / REDE</small><h2>Consulta DNS</h2>
+<form id="dnsForm"><label>Domínio<input id="dnsHost" placeholder="Domínio do painel" autocapitalize="none" maxlength="253"></label><button>Consultar DNS</button></form><output id="dnsOut"></output></div>
+<div id="statusBot" class="toolcard"></div><div id="testeBot" class="toolcard"></div>
+<div class="toolcard"><small>05 / SEGURANÇA</small><h2>Identidade SSH</h2><p>Compare a impressão digital Ed25519 com a exibida no aplicativo.</p><button id="ssh">Ver impressão digital</button><output id="sshOut"></output></div>
+<div class="toolcard"><small>06 / SISTEMA</small><h2>Histórico de serviços</h2><p>Últimos 25 eventos resumidos, em UTC.</p><button id="logs">Consultar eventos</button><output id="logsOut"></output></div>
+</div></details>
+<!-- VXTOOLS-END -->
+<div class="box"><aside><input type="search" placeholder="Buscar conta" aria-label="Buscar conta" id="search"><select id="filter" aria-label="Estado"><option value="">Todos os estados</option><option>Ativo</option><option>Bloqueado</option><option>Vencido</option></select><button id="refresh">Atualizar</button></aside><div id="rows"></div><footer><small id="stamp"></small><small>Vencimento à meia-noite UTC</small></footer></div>
 <details><summary>Atividade recente</summary><pre id="events"></pre></details></main><p id="msg" role="alert"></p>
 <dialog id="dlg"><aside style="padding:0"><h2 id="title"></h2><button id="close" aria-label="Fechar">×</button></aside><p id="hint"></p><div id="ops"></div><form id="edit"><label id="userlabel">Nome da conta<input id="user" pattern="vx_[a-z0-9_]{1,24}" maxlength="27" required></label><label id="dayslabel"><span id="unit">Dias de validade</span><input id="days" type="number" min="1" max="3650" required></label><label id="caplabel">Dispositivos simultâneos<input type="number" id="cap" min="0" max="100" required><small>Uma sessão SSH por vaga. Use 0 para deixar sem limite.</small></label><p id="error" role="alert"></p><button id="save" class="primary">Confirmar</button></form><div id="secret" hidden><pre id="key"></pre><button id="copy">Copiar acesso</button></div></dialog><script src="/x.js"></script></html>
 VPSMX_FILE_END
@@ -953,7 +1106,7 @@ complete_install(){
  die 'Painel instalado, mas o certificado ainda não está disponível. Confira DNS, TCP 80/443 e Caddy. Repita o comando com --completo.'
 }
 mode=${1:-base}
-if [[ $mode == --atualizar-menu ]]; then
+if [[ $mode == --atualizar-menu || $mode == --atualizar-painel ]]; then
  target=/usr/local/sbin/menu
  [[ -s /etc/vpsmx-domain && -x $target && -d /opt/vpsmx/limits && -d /var/lib/vpsmx ]] || die 'Requer VPS Manager X com painel e limites instalado.'
  ip=$(python3 -I - "$target" <<'PY'
@@ -966,13 +1119,49 @@ PY
  )
  sed -i "s/__IP__/$ip/g" manager
  python3 -I -m py_compile manager
+ if [[ $mode == --atualizar-painel ]]; then
+  python3 -I - <<'PATCH'
+from pathlib import Path
+import re,shutil,tempfile
+base=Path('/opt/vpsmx-web')
+backup=Path(tempfile.mkdtemp(prefix='painel-anterior-',dir='/opt/vpsmx'))
+files=[(base/'index.html','index.html',[('<!--','-->'),('/*','*/')]),(base/'x.js','x.js',[('//','')]),(Path('/usr/local/sbin/vx-action'),'helper',[('#','')])]
+staged=[]
+for dest,source,markers in files:
+ old=dest.read_text()
+ new=Path(source).read_text()
+ for start,end in markers:
+  a=(start+' VXTOOLS-BEGIN '+end).rstrip()
+  b=(start+' VXTOOLS-END '+end).rstrip()
+  block=a+new.split(a,1)[1].split(b,1)[0]+b
+  if a in old:
+   old=old.split(a,1)[0]+block+old.split(b,1)[1]
+  else:
+   marker={'<!--':'<section id="cards"></section>','/*':'</style>','#':"op=data['op']"}.get(start)
+   if not marker:old+='\n'+block+'\n'
+   else:
+    if old.count(marker)!=1:raise SystemExit('Painel incompatível.')
+    old=old.replace(marker,block+'\n'+marker if start=='/*' else marker+'\n'+block)
+ if source=='helper':compile(old,'helper','exec')
+ if source=='x.js':old=old.replace('timeout(12000)',"timeout(op==='tool'?25000:12000)")
+ shutil.copy2(dest,backup/dest.name)
+ temp=dest.with_name(dest.name+'.vx-new')
+ temp.write_text(old)
+ temp.chmod(0o755 if source=='helper' else 0o644)
+ staged.append((temp,dest))
+shutil.copy2('/usr/local/sbin/menu',backup/'menu')
+print('Backup:',backup)
+for temp,dest in reversed(staged):temp.replace(dest)
+PATCH
+ fi
  install -m600 "$target" /opt/vpsmx/menu.anterior
  install -m755 manager "$target.novo"
  mv -f "$target.novo" "$target"
+ if [[ $mode == --atualizar-painel ]]; then echo 'Ferramentas instaladas. Recarregue o painel.';fi
  echo 'Menu atualizado. Abra uma nova sessão com sudo menu.'
  exit 0
 fi
-[[ $mode == base || $mode == --completo ]] || die 'Use --check, --atualizar-menu ou --completo.'
+[[ $mode == base || $mode == --completo ]] || die 'Use --check, --atualizar-menu, --atualizar-painel ou --completo.'
 if [[ -s /etc/vpsmx-domain ]]; then
  oracle_web
  access_domain=$(cat /etc/vpsmx-domain)

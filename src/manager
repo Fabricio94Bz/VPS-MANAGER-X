@@ -93,7 +93,7 @@ def speedtest():
 
 def tg_api(token,method,**data):
  import http.client
- c=http.client.HTTPSConnection('api.telegram.org',timeout=35)
+ c=http.client.HTTPSConnection('api.telegram.org',timeout=35 if method=='getUpdates' else 6)
  try:
   c.request('POST','/bot'+token+'/'+method,json.dumps(data).encode(),{'Content-Type':'application/json'})
   res=json.loads(c.getresponse().read())
@@ -139,23 +139,26 @@ def telegram_test():
  change('teste','vx_tg_'+secrets.token_hex(5),'15','1')
  print('Validade: 15 minutos. Limite: 1 sessão SSH.')
 
-def configure_bot(role):
+def configure_bot(role,web=None):
  import getpass
  if role not in ('status','teste'):raise ValueError('Bot inválido')
  user='vxtg'+role
  unit='vx-telegram-'+role+'.service'
  conf=Path('/etc/vpsmx-telegram')/role
- print('Bot '+role+' • '+('configurado' if conf.exists() else 'sem configuração'))
- action=input('1 Configurar e ligar   2 Desligar   3 Estado   Enter Voltar > ').strip()
- if action=='3':
-  sp.run(['systemctl','is-active',unit]);return
- if action=='2':
-  if conf.exists():run('systemctl','disable','--now',unit)
-  return
- if action!='1':return
- if not sys.stdin.isatty():raise ValueError('Use um terminal interativo.')
- owner=input('Seu ID numérico do Telegram > ').strip()
- token=getpass.getpass('Token do BotFather (oculto) > ').strip()
+ if web is not None:
+  owner,token=web
+ else:
+  print('Bot '+role+' • '+('configurado' if conf.exists() else 'sem configuração'))
+  action=input('1 Configurar e ligar   2 Desligar   3 Estado   Enter Voltar > ').strip()
+  if action=='3':
+   sp.run(['systemctl','is-active',unit]);return
+  if action=='2':
+   if conf.exists():run('systemctl','disable','--now',unit)
+   return
+  if action!='1':return
+  if not sys.stdin.isatty():raise ValueError('Use um terminal interativo.')
+  owner=input('Seu ID numérico do Telegram > ').strip()
+  token=getpass.getpass('Token do BotFather (oculto) > ').strip()
  if not re.fullmatch('[1-9][0-9]{0,15}',owner) or not re.fullmatch('[0-9]{5,15}:[A-Za-z0-9_-]{25,80}',token):raise ValueError('Confira o ID e o token.')
  try:
   bot=tg_api(token,'getMe')
@@ -163,7 +166,7 @@ def configure_bot(role):
  except Exception:raise ValueError('Verifique a rede, o token e se o bot está sem webhook.') from None
  other=conf.with_name('teste' if role=='status' else 'status')
  if other.exists() and other.read_text().split()[0]==token:raise ValueError('Use um token diferente para cada bot.')
- if input('Ativar @'+bot['username']+' para o ID '+owner+'? Digite SIM > ')!='SIM':return
+ if web is None and input('Ativar @'+bot['username']+' para o ID '+owner+'? Digite SIM > ')!='SIM':return
  conf.parent.mkdir(mode=0o700,exist_ok=True)
  if sp.run(['id','-u',user],stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode:
   run('useradd','--system','--no-create-home','-s','/usr/sbin/nologin',user)
@@ -197,6 +200,7 @@ WantedBy=multi-user.target
  run('systemctl','daemon-reload')
  run('systemctl','enable',unit)
  run('systemctl','restart',unit)
+ if web is not None:return bot['username']
  print('Bot ativo. Envie /start na conversa privada.')
 
 def main():
@@ -366,6 +370,64 @@ def interactive(lock):
    else:tools(k,s)
   except (OSError,ValueError,sp.CalledProcessError) as e:print('Falha:',e)
   input('\nEnter para voltar ao menu > ')
+
+
+def webtool(d):
+ import socket,contextlib,io,signal
+ name=d.get('tool')
+ def deadline(*args):raise TimeoutError()
+ signal.signal(signal.SIGALRM,deadline)
+ signal.alarm(18)
+ if name=='speed':
+  lock=open(root/'speed.lock','a+')
+  try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  except BlockingIOError:raise ValueError('Teste já em andamento.') from None
+  lock.seek(0)
+  if time.time()-float(lock.read() or 0)<30:raise ValueError('Aguarde 30 segundos entre testes.')
+  lock.seek(0);lock.truncate();lock.write(str(time.time()));lock.flush()
+  output=io.StringIO()
+  with contextlib.redirect_stdout(output):speedtest()
+  return dict(text=output.getvalue().strip())
+ if name=='dns':
+  host=d.get('host') or panel()
+  if not isinstance(host,str) or not re.fullmatch(r'(?=.{1,253}$)(?:[a-zA-Z0-9-]{1,63}\.)+[a-zA-Z]{2,63}',host):raise ValueError('Informe um domínio, sem https:// ou porta.')
+  try:ips=sorted({a[4][0] for a in socket.getaddrinfo(host,None)})
+  except socket.gaierror:raise ValueError('Domínio não encontrado.') from None
+  return dict(text=host+'\n'+'\n'.join(ips))
+ if name=='ssh':return dict(text=run('ssh-keygen','-lf','/etc/ssh/ssh_host_ed25519_key.pub'))
+ if name=='logs':
+  units=['vpsmx-web','vx-guard','vx-telegram-status','vx-telegram-teste','caddy']
+  events=run('journalctl','--no-pager','-n','180','-o','json','--output-fields=MESSAGE,_SYSTEMD_UNIT,UNIT',*[x for u in units for x in ('-u',u)])
+  lines=[]
+  for event in events.splitlines():
+   row=json.loads(event)
+   stamp=time.strftime('%d/%m %H:%M',time.gmtime(int(row['__REALTIME_TIMESTAMP'])/1000000))
+   unit=row.get('UNIT',row.get('_SYSTEMD_UNIT','')).removesuffix('.service')
+   msg=str(row.get('MESSAGE',''))
+   label=next((title for key,title in [('failed','Falha'),('error','Erro'),('falha','Falha'),('stopped','Parado'),('starting','Iniciando'),('started','Iniciado'),('reload','Recarga'),('listening','Aguardando conexões'),('stopping','Parando')] if key in msg.lower()),'Evento do serviço')
+   if label=='Evento do serviço':continue
+   line=f'{stamp}  {unit} • {label}'
+   if not lines or lines[-1]!=line:lines.append(line)
+  return dict(text='\n'.join(reversed(lines[-25:])) or 'Nenhuma mudança de estado ou falha recente.')
+ if name=='bot':
+  role=d.get('role')
+  if role not in ('status','teste'):raise ValueError('Bot inválido.')
+  action=d.get('action','state')
+  unit='vx-telegram-'+role+'.service'
+  configured=(Path('/etc/vpsmx-telegram')/role).exists()
+  lock=open(root/'bot.lock','a')
+  fcntl.flock(lock,fcntl.LOCK_EX)
+  if action=='configure':
+   if not isinstance(d.get('owner'),str) or not isinstance(d.get('token'),str):raise ValueError('Preencha os dois campos.')
+   user=configure_bot(role,(d['owner'],d['token']))
+   return dict(text='@'+user+' configurado. Envie /start no Telegram.')
+  if action in ('enable','disable'):
+   if not configured:raise ValueError('Configure o bot primeiro.')
+   run('systemctl',action,'--now',unit)
+  elif action!='state':raise ValueError('Ação inválida.')
+  active=configured and sp.run(['systemctl','is-active','--quiet',unit]).returncode==0
+  return dict(configured=configured,active=active,text='Ativo' if active else 'Desligado' if configured else 'Não configurado')
+ raise ValueError('Ferramenta desconhecida.')
 
 if __name__=='__main__':
  try:main()
