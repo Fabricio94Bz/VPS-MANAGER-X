@@ -8,7 +8,35 @@ die(){ echo "$*" >&2; exit 1; }
 . /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 24.04 ]] || die 'Requer Ubuntu 24.04.'
 tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
+access_domain=
+access_secret=
+finish_install(){
+ local rc=$? bold='' accent='' reset=''
+ trap - EXIT
+ rm -rf -- "$tmp" || echo 'Não foi possível limpar a pasta temporária.' >&2
+ if [[ -n $access_domain ]]; then
+  if [[ -t 1 && ${TERM:-} != dumb && -z ${NO_COLOR+x} ]]; then
+   bold=$'\033[1m'; accent=$'\033[1;36m'; reset=$'\033[0m'
+  fi
+  printf '\n%s==================================================\n' "$accent"
+  printf '  VPS MANAGER X  |  ACESSO AO PAINEL WEB\n'
+  printf '==================================================%s\n' "$reset"
+  if (( rc != 0 )); then
+   printf '%sInstalação incompleta. Confira o erro acima.%s\n' "$bold" "$reset"
+   printf 'O painel pode ainda não estar disponível.\n'
+  fi
+  printf '\n%sLINK DO PAINEL%s\n%shttps://%s/%s\n' "$bold" "$reset" "$accent" "$access_domain" "$reset"
+  if [[ -n $access_secret ]]; then
+   printf '\n%sSENHA INICIAL DO PAINEL%s\n%s%s%s\n' "$bold" "$reset" "$bold" "$access_secret" "$reset"
+   printf '\nGuarde a senha agora. Ela não será exibida novamente.\n'
+  else
+   printf '\nSenha mantida. Use a senha atual do painel.\n'
+  fi
+  printf 'Menu do terminal: sudo menu\n==================================================\n\n'
+ fi
+ exit "$rc"
+}
+trap finish_install EXIT
 cd "$tmp"
 cat > manager <<'VPSMX_FILE_END'
 #!/usr/bin/python3 -I
@@ -664,7 +692,8 @@ mode=${1:-base}
 [[ $mode == base || $mode == --completo ]] || die 'Use --check ou --completo.'
 if [[ -s /etc/vpsmx-domain ]]; then
  oracle_web
- echo "Instalação existente em https://$(cat /etc/vpsmx-domain)/"
+ access_domain=$(cat /etc/vpsmx-domain)
+ echo "Instalação existente detectada."
  systemctl is-active vpsmx-web vx-guard vpsmx-firewall caddy
  complete_install "$mode"
  exit 0
@@ -710,7 +739,8 @@ cp -p /etc/caddy/Caddyfile /opt/vpsmx/Caddyfile.before
 bash base.sh
 password=$(python3 -I -c 'import secrets;print(secrets.token_urlsafe(24))')
 (umask 077; printf %s "$password" | python3 -I -c 'import sys;from werkzeug.security import generate_password_hash as h;print(h(sys.stdin.read()))' >/etc/vpsmx-web.hash)
-printf 'Senha inicial do painel (guarde agora): %s\n' "$password"
+access_secret=$password
+access_domain=$host
 unset password
 bash site.sh
 bash limits.sh
@@ -720,7 +750,6 @@ systemctl enable --now caddy
 systemctl reload caddy
 systemctl is-active vx-guard vpsmx-firewall vpsmx-web caddy
 printf '%s\n' "$host" >/etc/vpsmx-domain
-echo "Painel: https://$host/    Terminal: sudo menu"
 echo 'O certificado HTTPS pode levar alguns minutos. Libere TCP 80 e 443 no provedor.'
 complete_install "$mode"
 }

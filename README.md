@@ -22,7 +22,9 @@ O instalador tem privilégios de administrador e altera SSH, PAM, sudoers, regra
 curl -fsSL https://raw.githubusercontent.com/Fabricio94Bz/VPS-MANAGER-X/main/install.sh | sudo bash
 ```
 
-Guarde a senha gerada no terminal. O domínio padrão é painel.IP-COM-HIFENS.sslip.io. O Caddy solicita HTTPS automaticamente. O IP é consultado em checkip.amazonaws.com. Para dispensar essa consulta e usar seu próprio domínio, aponte o registro A para a VPS e defina ambos os valores, substituindo os exemplos.
+No fim da primeira instalação, procure **ACESSO AO PAINEL WEB**. O link e a senha inicial aparecem em linhas separadas. Guarde a senha antes de fechar o terminal e evite compartilhar a saída. Ao executar novamente, o instalador mostra o link e mantém a senha atual sem exibi-la.
+
+O domínio padrão é painel.IP-COM-HIFENS.sslip.io. O Caddy solicita HTTPS automaticamente. O IP é consultado em checkip.amazonaws.com. Para dispensar essa consulta e usar seu próprio domínio, aponte o registro A para a VPS e defina ambos os valores, substituindo os exemplos.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Fabricio94Bz/VPS-MANAGER-X/main/install.sh | sudo VPS_IP=203.0.113.10 VPS_DOMAIN=painel.exemplo.com bash
