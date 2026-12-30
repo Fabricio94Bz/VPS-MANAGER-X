@@ -32,6 +32,24 @@ curl -fsSL https://raw.githubusercontent.com/Fabricio94Bz/VPS-MANAGER-X/main/ins
 
 O IPv4 de exemplo é reservado e precisa ser trocado. As portas 80, 443 e 8963 devem estar livres. O instalador recusa conflitos com outro painel ou proxy e não migra instalações antigas. A porta 8963 permanece local. Não exponha essa porta.
 
+## UDP pelo túnel (udpgw)
+
+A instalação compila o [badvpn-udpgw](https://github.com/ambrop72/badvpn) em um commit fixo e o mantém no serviço `vx-udpgw`, escutando apenas em 127.0.0.1:7300, o endereço padrão de UDP do aplicativo. O firewall das contas `vx_` libera somente essa porta local. No aplicativo, ative **Ajustes → DNS e rede → Ativar UDP**. Para acrescentar a uma instalação existente, execute
+
+~~~bash
+curl -fsSL https://raw.githubusercontent.com/Fabricio94Bz/VPS-MANAGER-X/main/install.sh | sudo bash -s -- --udpgw
+~~~
+
+## Trocar o domínio do painel
+
+Se o Caddy registrar `rateLimited` (o Let's Encrypt limita a 5 certificados por semana para o mesmo nome, o que acontece ao reinstalar a VPS várias vezes), troque o domínio. O novo nome precisa apontar para o IPv4 da VPS. Com sslip.io, basta mudar o prefixo.
+
+~~~bash
+curl -fsSL https://raw.githubusercontent.com/Fabricio94Bz/VPS-MANAGER-X/main/install.sh | sudo bash -s -- --dominio vpsmx.IP-COM-HIFENS.sslip.io
+~~~
+
+O comando preserva a senha, guarda cópias em /opt/vpsmx/dominio-anterior, espera o novo certificado e atualiza os transportes 8443 e 9443 se estiverem instalados. Sem eles, repita depois com `--completo`. Perfis do aplicativo que usam TLS precisam do novo domínio.
+
 ## Menu interativo
 
 Execute `sudo menu`. Use 01 a 09 para administrar contas, 10 para consultar modos, 11 a 19 para ferramentas, 20 para atualizar a tela, 21 a 26 para rede e Telegram e 00 para sair. O limite conta sessões SSH simultâneas. O monitor mostra uma consulta instantânea. O tráfego mostra a taxa por interface durante um segundo. O CSV fica em `/var/lib/vpsmx` com acesso restrito e sem senhas.
