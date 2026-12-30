@@ -1,0 +1,108 @@
+#!/usr/bin/python3 -I
+import os,sys,pwd,grp,subprocess as sp,datetime as dt,secrets,re,shutil,json,html,fcntl,time
+from pathlib import Path
+os.environ['PATH']='/usr/sbin:/usr/bin:/sbin:/bin'
+os.umask(0o077)
+root=Path('/var/lib/vpsmx')
+def run(*args,data=None):
+ return sp.run(args,input=data,text=True,stdout=sp.PIPE,check=True).stdout.strip()
+def accounts():
+ gid=grp.getgrnam('vpsmx').gr_gid
+ return [p.pw_name for p in pwd.getpwall() if p.pw_gid==gid and p.pw_shell=='/usr/sbin/nologin' and re.fullmatch('vx_[a-z0-9_]{1,24}',p.pw_name)]
+def expiry(u):
+ return int(run('getent','shadow',u).split(':')[7] or -1)
+def today():return int(time.time()//86400)
+def sessions(u):
+ return len(sp.run(['pgrep','-u',u,'-x','sshd'],stdout=sp.PIPE).stdout.splitlines())
+def policy(u):
+ f=root/(u+'.json')
+ return json.loads(f.read_text()) if f.exists() else {}
+def writepolicy(u,c):
+ f=root/(u+'.tmp')
+ f.write_text(json.dumps(c))
+ f.replace(root/(u+'.json'))
+def status():
+ rows=[]
+ for u in (['secondvpn'] if any(p.pw_name=='secondvpn' for p in pwd.getpwall()) else [])+sorted(accounts()):
+  e=expiry(u)
+  end=policy(u).get('end',0)
+  state='Vencido' if (end and time.time()>=end) or 0<=e<=today() else 'Bloqueado' if run('passwd','-S',u).split()[1]!='P' else 'Ativo'
+  rows.append([u,state,time.strftime("%d/%m/%Y %H:%M:%S",time.gmtime(end)) if end else str(dt.date(1970,1,1)+dt.timedelta(days=e)) if e>=0 else 'Sem prazo',sessions(u)])
+ mem={a.split(':')[0]:int(a.split()[1]) for a in Path('/proc/meminfo').read_text().splitlines() if a.startswith(('MemAvailable:', 'MemTotal:'))}
+ disk=shutil.disk_usage('/')
+ return dict(policies={u:policy(u) for u in accounts()},carga=round(os.getloadavg()[0],2),ram=round(100*(1-mem['MemAvailable']/mem['MemTotal'])),disco=round(100*disk.used/disk.total),contas=rows)
+def stop(u):
+ sp.run(['pkill','-KILL','-u',u,'-x','sshd'])
+def password(u):
+ p=secrets.token_urlsafe(18)
+ run('chpasswd',data=u+':'+p+'\n')
+ print('Servidor __IP__:22\nLogin (copie agora): '+u+'@'+p)
+def change(op,u,days='30',limit='0'):
+ limit=int(limit)
+ if not 0<=limit<=100:raise ValueError('Limite inválido')
+ if op in ('criar','renovar','teste'):
+  n=int(days)
+  if not 1<=n<=3650:raise ValueError('Use 1 a 3650 dias')
+ if op in ('criar','teste'):
+  if op=='teste' and n>1440:raise ValueError('Até 1440 minutos')
+  if not re.fullmatch('vx_[a-z0-9_]{1,24}',u):raise ValueError('Use vx_nome')
+  run('systemctl','is-active','vpsmx-firewall')
+  run('useradd','-M','-g','vpsmx','-s','/usr/sbin/nologin','-e',str(today()+n if op=='criar' else today()+2),u)
+  writepolicy(u,dict(limit=limit,end=int(time.time())+60*n if op=='teste' else 0))
+  password(u)
+ elif u not in accounts():raise ValueError('Conta fora do grupo gerenciado')
+ elif op=='limite':writepolicy(u,dict(policy(u),limit=limit))
+ elif op=='renovar':
+  c=policy(u)
+  run('chage','-E',str((today() if c.get('end') else max(today(),expiry(u)))+n),u)
+  writepolicy(u,dict(c,end=0))
+ elif op=='bloquear':run('usermod','-L',u);stop(u)
+ elif op=='liberar':run('usermod','-U',u)
+ elif op=='senha':
+  if run('passwd','-S',u).split()[1]!='P':raise ValueError('Libere antes de trocar a senha')
+  password(u);stop(u)
+ elif op=='remover':
+  run('usermod','-L',u);stop(u)
+  sp.run(['loginctl','terminate-user',u],stderr=sp.DEVNULL)
+  for _ in range(60):
+   if sp.run(['pgrep','-u',u],stdout=sp.DEVNULL).returncode==1:break
+   time.sleep(.2)
+  run('userdel',u);(root/(u+'.json')).unlink(missing_ok=True)
+ else:raise ValueError('Operação desconhecida')
+ with (root/'eventos').open('a') as f:print(dt.datetime.now(dt.timezone.utc).isoformat(),op,u,file=f)
+def main():
+ lock=open(root/'lock','a')
+ fcntl.flock(lock,fcntl.LOCK_EX)
+ if len(sys.argv)>1:
+  op=sys.argv[1]
+  if op=='status':print(json.dumps(status(),ensure_ascii=False))
+  elif op=='expirar':
+   for u in accounts():
+    if 0<=expiry(u)<=today() and sessions(u):stop(u)
+  elif op=='pagina':
+   s=status()
+   rows=''.join('<tr>'+''.join('<td>'+html.escape(str(c))+'</td>' for c in row)+'</tr>' for row in s['contas'])
+   print("""<!doctype html><html lang=pt-BR><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>VPS MANAGER X</title><style>body{background:#0c1622;color:#ecf4ff;font:16px system-ui;margin:7% auto;width:92%;max-width:950px}b,small{color:#56e1be}h1{letter-spacing:-1px}section{display:flex;gap:12px;margin:32px 0}article{flex:1;background:#192b40;padding:18px;border-radius:12px}strong{display:block;font-size:26px}table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:14px 5px;border-bottom:1px solid #284056}th,p{color:#aac1d9}div{overflow:auto}</style><small>ORACLE CLOUD / UBUNTU 24.04</small><h1>VPS MANAGER <b>X</b></h1><p>__IP__ · SSH 22 · Atualização manual</p><section>"""+''.join(f'<article>{k}<strong>{v}</strong></article>' for k,v in [('Carga 1 min',s['carga']),('RAM',str(s['ram'])+'%'),('Disco',str(s['disco'])+'%')])+'</section><div><table><tr><th>Conta<th>Estado<th>Validade UTC<th>Sessões SSH</tr>'+rows+'</table></div><p>'+time.strftime('%d/%m/%Y %H:%M UTC',time.gmtime())+'</p></html>')
+  else:change(*sys.argv[1:])
+  return
+ while True:
+  s=status()
+  print('\n\033[96mVPS MANAGER X   /   Ubuntu 24.04\033[0m    RAM %s%%    Disco %s%%'%(s['ram'],s['disco']))
+  for r in [['Conta','Estado','Validade UTC','SSH']]+s['contas']:print('%-28s %-12s %-14s %s'%tuple(r))
+  print('1 Criar   2 Renovar   3 Bloquear   4 Liberar   5 Nova senha\n6 Remover   7 Eventos   8 Atualizar   0 Sair')
+  fcntl.flock(lock,fcntl.LOCK_UN)
+  k=input('Escolha > ').strip()
+  if k=='0':break
+  if k=='7':print('\n'.join((root/'eventos').read_text().splitlines()[-15:]))
+  if k in list('123456'):
+   op=['criar','renovar','bloquear','liberar','senha','remover'][int(k)-1]
+   u=input('Conta (vx_nome) > ').strip()
+   days=input('Dias [30] > ') or '30' if k in ('1','2') else '30'
+   if k in ('5','6') and input('Confirme digitando a conta > ')!=u:continue
+   fcntl.flock(lock,fcntl.LOCK_EX)
+   try:change(op,u,days)
+   except (ValueError,sp.CalledProcessError) as e:print(e)
+  fcntl.flock(lock,fcntl.LOCK_EX)
+if __name__=='__main__':
+ try:main()
+ except (KeyboardInterrupt,EOFError):pass

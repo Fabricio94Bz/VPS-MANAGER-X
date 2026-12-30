@@ -1,0 +1,36 @@
+#!/usr/bin/python3 -I
+import sys,os,time,pwd,grp,json,signal,re
+from pathlib import Path
+base=Path('/var/lib/vpsmx')
+def config(u):
+ f=base/(u+'.json')
+ return json.loads(f.read_text()) if f.exists() else {}
+def active():
+ procs={}
+ for f in Path('/proc').glob('[0-9]*/comm'):
+  try:
+   if f.read_text().strip()=='sshd':
+    procs.setdefault(int((f.parent/'status').read_text().split('Uid:')[1].split()[0]),[]).append((int((f.parent/'stat').read_text().split()[21]),int(f.parent.name)))
+  except OSError:pass
+ return procs
+if len(sys.argv)==1:
+ u=os.environ['PAM_USER']
+ if not re.fullmatch('vx_[a-z0-9_]{1,24}',u):sys.exit(0)
+ c=config(u)
+ if c.get('end',0) and time.time()>=c['end']:sys.exit(1)
+ if c.get('limit') and len(active().get(pwd.getpwnam(u).pw_uid,[]))>=c['limit']:sys.exit(1)
+ sys.exit(0)
+gid=grp.getgrnam('vpsmx').gr_gid
+while True:
+ procs=active()
+ for p in pwd.getpwall():
+  if p.pw_gid!=gid or not re.fullmatch('vx_[a-z0-9_]{1,24}',p.pw_name) or p.pw_uid not in procs:continue
+  c=config(p.pw_name)
+  keep=c.get('limit') or 100000
+  if c.get('end') and time.time()>=c['end']:keep=0
+  for _,pid in sorted(procs[p.pw_uid])[keep:]:
+   try:
+    with open('/proc/%s/comm'%pid) as f:
+     if int(Path('/proc/%s/status'%pid).read_text().split('Uid:')[1].split()[0])==p.pw_uid and f.read().strip()=='sshd':os.kill(pid,signal.SIGKILL)
+   except OSError:pass
+ time.sleep(1)

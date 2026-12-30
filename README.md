@@ -1,0 +1,49 @@
+# VPS Manager X
+
+Painel web em português e menu de terminal para administrar contas de encaminhamento SSH no Ubuntu Server 24.04 LTS. O GitHub distribui o código. A aplicação, as contas e os dados ficam na sua VPS.
+
+## Instalação em uma VPS limpa
+
+Use uma máquina com IPv4 público, systemd, OpenSSH com PAM na porta 22, curl, sudo e repositório Ubuntu Universe habilitado. Libere TCP 80 e 443 no firewall local e no provedor. Preserve o acesso administrativo à porta 22. Mantenha uma sessão SSH e o console do provedor disponíveis durante a instalação.
+
+O instalador tem privilégios de administrador e altera SSH, PAM, sudoers, regras de saída e serviços. Leia [install.sh](install.sh) antes de executar. Faça um snapshot antes da primeira instalação. Para usar uma revisão fixa, substitua main pelo SHA do commit revisado.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Fabricio94Bz/VPS-MANAGER-X/main/install.sh | sudo bash
+```
+
+Guarde a senha gerada no terminal. O domínio padrão é painel.IP-COM-HIFENS.sslip.io. O Caddy solicita HTTPS automaticamente. O IP é consultado em checkip.amazonaws.com. Para dispensar essa consulta e usar seu próprio domínio, aponte o registro A para a VPS e defina ambos os valores, substituindo os exemplos.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Fabricio94Bz/VPS-MANAGER-X/main/install.sh | sudo VPS_IP=203.0.113.10 VPS_DOMAIN=painel.exemplo.com bash
+```
+
+O IPv4 de exemplo é reservado e precisa ser trocado. As portas 80, 443 e 8963 devem estar livres. O instalador recusa conflitos com outro painel ou proxy e não migra instalações antigas. A porta 8963 permanece local. Não exponha essa porta.
+
+## Operação
+
+- Use **Criar conta** ou **Teste por minutos**. Os nomes começam com `vx_`. Guarde o login gerado antes de fechar o diálogo.
+- Testes duram de 1 a 1440 minutos desde a criação. Renovar converte o teste em dias. Validades diárias vencem à meia-noite UTC.
+- O limite conta sessões SSH concorrentes, de 1 a 100. Zero deixa a conta sem limite. Reduzir o limite encerra conexões excedentes. Não há identificação física de aparelhos.
+- Use `sudo menu` para administrar pelo terminal ou `sudo menu status` para consultar JSON. O painel web dá acesso a funções administrativas. Use senha exclusiva e mantenha o sistema atualizado.
+- O perfil SSH de um aplicativo pode estar vinculado ao endereço e às chaves de outro servidor. Este projeto não instala nem reconfigura aplicativos Android.
+
+## Diagnóstico
+
+```bash
+sudo systemctl status vpsmx-web vx-guard vpsmx-firewall caddy
+sudo journalctl -u vpsmx-web -u vx-guard -u caddy -n 60 --no-pager
+sudo sshd -t
+```
+
+Se o HTTPS não abrir, confira DNS, regras de entrada e logs do Caddy. As cópias de SSH e PAM ficam em /opt/vpsmx. Não exclua vx-guard com a regra PAM ativa. Para desfazer uma instalação completa, restaure o snapshot da VPS.
+
+Para redefinir a senha do painel, execute no terminal da VPS e guarde a nova senha. Reiniciar o serviço encerra as sessões web.
+
+```bash
+sudo python3 -I -c 'import secrets;from werkzeug.security import generate_password_hash as h;p=secrets.token_urlsafe(24);open("/etc/vpsmx-web.hash","w").write(h(p));print(p)' && sudo systemctl restart vpsmx-web
+```
+
+## Desenvolvimento
+
+Edite os arquivos em src e execute `python3 build.py` para regenerar o instalador autônomo. Em Ubuntu 24.04 com Python 3, `bash install.sh --check` valida os arquivos incorporados sem instalar serviços. Esse teste não simula uma instalação completa.

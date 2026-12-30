@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+main(){
+set -Eeuo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export DEBIAN_FRONTEND=noninteractive
+umask 022
+die(){ echo "$*" >&2; exit 1; }
+. /etc/os-release
+[[ $ID == ubuntu && $VERSION_ID == 24.04 ]] || die 'Requer Ubuntu 24.04.'
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+cd "$tmp"
+# FILES
+check(){
+ python3 -I -m py_compile manager helper guard web.py
+ for f in base.sh limits.sh site.sh; do bash -n "$f"; done
+}
+if [[ ${1:-} == --check ]]; then
+ check
+ echo "Arquivos validados no Ubuntu $VERSION_ID. Nenhuma instalação executada."
+ exit 0
+fi
+[[ $EUID == 0 ]] || die 'Execute com sudo bash.'
+[[ -d /run/systemd/system ]] || die 'Requer systemd ativo.'
+exec 9>/run/vpsmx-install.lock
+flock -n 9 || die 'Instalação já em andamento.'
+if [[ -s /etc/vpsmx-domain ]]; then
+ echo "Instalação existente em https://$(cat /etc/vpsmx-domain)/"
+ systemctl is-active vpsmx-web vx-guard vpsmx-firewall caddy
+ exit 0
+fi
+for path in /opt/vpsmx /opt/vpsmx-web /etc/vpsmx-web.hash /etc/sudoers.d/vxweb /usr/local/sbin/{menu,vx-action,vx-guard} /var/lib/vpsmx /etc/caddy/Caddyfile;do
+ [[ ! -e $path ]] || die "Instalação existente ou conflito em $path. Nada foi sobrescrito."
+done
+if id vxweb &>/dev/null || getent group vpsmx >/dev/null; then die 'Usuário ou grupo reservado já existe.';fi
+if [[ -n $(ss -Hlnt '( sport = :80 or sport = :443 or sport = :8963 )') ]];then die 'Portas 80, 443 ou 8963 ocupadas. Use uma VPS limpa.';fi
+ip=${VPS_IP:-$(curl -4fsS --max-time 15 https://checkip.amazonaws.com)}
+host=${VPS_DOMAIN:-painel.${ip//./-}.sslip.io}
+apt-get update
+apt-get install -y --no-install-recommends python3 python3-flask gunicorn openssh-server sudo iptables procps iproute2
+python3 -I - "$ip" "$host" <<'PY'
+import sys,ipaddress,re,socket
+ip,host=sys.argv[1:]
+if not ipaddress.IPv4Address(ip).is_global:sys.exit("Use um IPv4 público.")
+if len(host)>253 or not re.fullmatch(r'[a-z0-9][a-z0-9.-]*[a-z0-9]',host) or '..' in host:sys.exit('Domínio inválido.')
+if ip not in socket.gethostbyname_ex(host)[2]:sys.exit("O domínio precisa apontar para o IPv4 da VPS.")
+PY
+sshd -t
+sshd -T|grep -x 'usepam yes' >/dev/null || die 'Este servidor não usa PAM.'
+sshd -T|grep -x 'port 22' >/dev/null || die 'Esta versão requer SSH na porta 22.'
+sed -i "s/__IP__/$ip/g;s/__DOMAIN__/$host/g" manager index.html x.js web.py base.sh
+check
+apt-get install -y --no-install-recommends caddy
+cat >Caddyfile <<EOF
+$host {
+ encode gzip
+ reverse_proxy 127.0.0.1:8963 {
+  header_up X-Real-IP {remote_host}
+ }
+}
+EOF
+caddy validate --config "$tmp/Caddyfile" --adapter caddyfile
+install -d -m700 /opt/vpsmx /opt/vpsmx/limits
+install -d -m755 /opt/vpsmx-web
+install -m600 manager /opt/vpsmx/
+install -m644 web.py index.html x.js helper /opt/vpsmx-web/
+install -m600 manager guard helper index.html x.js /opt/vpsmx/limits/
+cp -p /etc/pam.d/sshd /opt/vpsmx/pam.before
+cp -p /etc/caddy/Caddyfile /opt/vpsmx/Caddyfile.before
+bash base.sh
+password=$(python3 -I -c 'import secrets;print(secrets.token_urlsafe(24))')
+(umask 077; printf %s "$password" | python3 -I -c 'import sys;from werkzeug.security import generate_password_hash as h;print(h(sys.stdin.read()))' >/etc/vpsmx-web.hash)
+printf 'Senha inicial do painel (guarde agora): %s\n' "$password"
+unset password
+bash site.sh
+bash limits.sh
+install -m644 Caddyfile /etc/caddy/Caddyfile
+systemctl enable --now caddy
+systemctl reload caddy
+systemctl is-active vx-guard vpsmx-firewall vpsmx-web caddy
+printf '%s\n' "$host" >/etc/vpsmx-domain
+echo "Painel: https://$host/    Terminal: sudo menu"
+echo 'O certificado HTTPS pode levar alguns minutos. Libere TCP 80 e 443 no provedor.'
+}
+main "$@"
