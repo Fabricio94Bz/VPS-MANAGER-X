@@ -32,6 +32,18 @@ curl -fsSL https://raw.githubusercontent.com/Fabricio94Bz/VPS-MANAGER-X/main/ins
 
 O IPv4 de exemplo é reservado e precisa ser trocado. As portas 80, 443 e 8963 devem estar livres. O instalador recusa conflitos com outro painel ou proxy e não migra instalações antigas. A porta 8963 permanece local. Não exponha essa porta.
 
+## Menu interativo
+
+Execute `sudo menu`. Use 01 a 09 para administrar contas, 10 para consultar modos, 11 a 19 para ferramentas, 20 para atualizar a tela e 00 para sair. O limite conta sessões SSH simultâneas. O monitor mostra uma consulta instantânea. O tráfego mostra a taxa por interface durante um segundo. O CSV fica em `/var/lib/vpsmx` com acesso restrito e sem senhas.
+
+Para atualizar apenas o comando de terminal em uma instalação do VPS Manager X com painel e limites, saia do menu atual e execute
+
+~~~bash
+curl -fsSL https://raw.githubusercontent.com/Fabricio94Bz/VPS-MANAGER-X/main/install.sh | sudo bash -s -- --atualizar-menu
+~~~
+
+A versão anterior fica em `/opt/vpsmx/menu.anterior`. Para restaurar, execute `sudo install -m755 /opt/vpsmx/menu.anterior /usr/local/sbin/menu`. A atualização preserva o painel, os serviços e as contas.
+
 ## Operação
 
 - Use **Criar conta** ou **Teste por minutos**. Os nomes começam com `vx_`. Guarde o login gerado antes de fechar o diálogo.

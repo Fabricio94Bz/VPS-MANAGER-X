@@ -90,7 +90,26 @@ complete_install(){
  die 'Painel instalado, mas o certificado ainda não está disponível. Confira DNS, TCP 80/443 e Caddy. Repita o comando com --completo.'
 }
 mode=${1:-base}
-[[ $mode == base || $mode == --completo ]] || die 'Use --check ou --completo.'
+if [[ $mode == --atualizar-menu ]]; then
+ target=/usr/local/sbin/menu
+ [[ -s /etc/vpsmx-domain && -x $target && -d /opt/vpsmx/limits && -d /var/lib/vpsmx ]] || die 'Requer VPS Manager X com painel e limites instalado.'
+ ip=$(python3 -I - "$target" <<'PY'
+import ipaddress,re,sys
+from pathlib import Path
+m=re.search(r'Servidor ([0-9.]+):22',Path(sys.argv[1]).read_text())
+if not m:sys.exit('IP do menu anterior não identificado.')
+print(ipaddress.IPv4Address(m[1]))
+PY
+ )
+ sed -i "s/__IP__/$ip/g" manager
+ python3 -I -m py_compile manager
+ install -m600 "$target" /opt/vpsmx/menu.anterior
+ install -m755 manager "$target.novo"
+ mv -f "$target.novo" "$target"
+ echo 'Menu atualizado. Abra uma nova sessão com sudo menu.'
+ exit 0
+fi
+[[ $mode == base || $mode == --completo ]] || die 'Use --check, --atualizar-menu ou --completo.'
 if [[ -s /etc/vpsmx-domain ]]; then
  oracle_web
  access_domain=$(cat /etc/vpsmx-domain)

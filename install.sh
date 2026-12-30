@@ -126,24 +126,142 @@ def main():
    print("""<!doctype html><html lang=pt-BR><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>VPS MANAGER X</title><style>body{background:#0c1622;color:#ecf4ff;font:16px system-ui;margin:7% auto;width:92%;max-width:950px}b,small{color:#56e1be}h1{letter-spacing:-1px}section{display:flex;gap:12px;margin:32px 0}article{flex:1;background:#192b40;padding:18px;border-radius:12px}strong{display:block;font-size:26px}table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:14px 5px;border-bottom:1px solid #284056}th,p{color:#aac1d9}div{overflow:auto}</style><small>ORACLE CLOUD / UBUNTU 24.04</small><h1>VPS MANAGER <b>X</b></h1><p>__IP__ · SSH 22 · Atualização manual</p><section>"""+''.join(f'<article>{k}<strong>{v}</strong></article>' for k,v in [('Carga 1 min',s['carga']),('RAM',str(s['ram'])+'%'),('Disco',str(s['disco'])+'%')])+'</section><div><table><tr><th>Conta<th>Estado<th>Validade UTC<th>Sessões SSH</tr>'+rows+'</table></div><p>'+time.strftime('%d/%m/%Y %H:%M UTC',time.gmtime())+'</p></html>')
   else:change(*sys.argv[1:])
   return
+ interactive(lock)
+
+def paint(text,color='96'):
+ return '\033['+color+'m'+text+'\033[0m' if sys.stdout.isatty() and 'NO_COLOR' not in os.environ and os.getenv('TERM')!='dumb' else text
+
+def panel():
+ f=Path('/etc/vpsmx-domain')
+ return f.read_text().strip() if f.exists() else ''
+
+def dashboard(s,width):
+ rows=s['contas']
+ print(paint('\nVPS MANAGER X  /  Ubuntu 24.04','1;96'))
+ print('Servidor __IP__   •   SSH 22')
+ if panel():print('https://'+panel()+'/')
+ print('RAM {}%   Disco {}%   Carga {}'.format(s['ram'],s['disco'],s['carga']))
+ print('{} contas   {} online   {} vencidas'.format(len(rows),sum(r[3]>0 for r in rows),sum(r[1]=='Vencido' for r in rows)))
+ groups=[('USUÁRIOS',['Criar usuário','Teste por minutos','Remover usuário','Monitor online','Alterar limite','Renovar validade','Trocar senha SSH','Bloquear / liberar','Relatório de contas','Modos de conexão']),
+         ('FERRAMENTAS',['Serviços e portas','Eventos recentes','Tráfego de rede','Detalhes da VPS','Contas vencidas','Endereço do painel','Reiniciar serviço','Exportar relatório','Diagnóstico HTTPS','Atualizar tela'])]
+ def entry(g,i):
+  return paint('[%02d]'%(10*g+i+1))+' '+groups[g][1][i]
+ if width>=60:
+  print(paint('\n%-30s%s'%(groups[0][0],groups[1][0]),'1;93'))
+  for i in range(10):print(entry(0,i)+' '*(25-len(groups[0][1][i]))+entry(1,i))
+ else:
+  for g,(title,items) in enumerate(groups):
+   print(paint('\n'+title,'1;93'))
+   for i in range(len(items)):print(entry(g,i))
+ print(paint('[00]')+' Sair')
+
+def report(s,k):
+ count=0
+ for u,state,date,n in s['contas']:
+  if (k==4 and not n) or (k==15 and state!='Vencido'):continue
+  limit=s['policies'].get(u,{}).get('limit',0)
+  print(paint(u)+'  '+state+'  SSH: '+str(n)+'/'+str(limit or 'sem limite'))
+  print('  Validade UTC: '+date)
+  count+=1
+ if not count:print('Nenhuma conta nesta lista.')
+
+def traffic():
+ def sample():
+  return {p.name:tuple(int((p/'statistics'/f).read_text()) for f in ('rx_bytes','tx_bytes')) for p in Path('/sys/class/net').iterdir() if p.name!='lo'}
+ before=sample()
+ start=time.monotonic()
+ time.sleep(1)
+ after=sample()
+ elapsed=time.monotonic()-start
+ for dev,(rx,tx) in after.items():
+  if dev not in before:continue
+  a,b=before[dev]
+  print(dev,' • Recebido / enviado')
+  print('  Total: %.2f / %.2f GiB'%(rx/2**30,tx/2**30))
+  print('  Agora: %.2f / %.2f Mbit/s'%((rx-a)*8/elapsed/1e6,(tx-b)*8/elapsed/1e6))
+
+def tools(k,s):
+ services=['vpsmx-web','caddy','vx-guard','vpsmx-firewall','vx-sshd','vx-relay@8080','vx-relay@8443','vx-relay@9443']
+ if k in (4,9,15):report(s,k)
+ elif k==10:
+  print('SSH direto  __IP__:22')
+  for port,label in [(8080,'HTTP CONNECT'),(8443,'TLS com SNI'),(9443,'CONNECT após TLS')]:
+   active=sp.run(['systemctl','is-active','--quiet','vx-relay@'+str(port)]).returncode==0
+   print(label,port,paint('Ativo','92') if active else 'Inativo ou ausente')
+  print('Domínio:',panel() or 'indisponível')
+  print('Gerencie os modos pelo painel web.')
+ elif k==11:
+  for unit in services:
+   p=sp.run(['systemctl','show','-p','LoadState','-p','ActiveState','--value',unit],capture_output=True,text=True)
+   print('%-18s'%unit,' '.join(p.stdout.split()) or 'indisponível')
+  print(run('ss','-Hlnt'))
+ elif k==12:
+  from collections import deque
+  with (root/'eventos').open() as f:print(''.join(deque(f,20)) or 'Sem eventos.')
+ elif k==13:traffic()
+ elif k==14:
+  print(run('uname','-srmo'))
+  print(run('uptime','-p'))
+  print('CPUs:',os.cpu_count())
+  print(run('free','-h'))
+  print(run('df','-h','/'))
+ elif k==16:
+  if panel():print('https://'+panel()+'/')
+  print('A senha do painel não é armazenada em texto simples.')
+ elif k==17:
+  options={'1':'vpsmx-web','2':'caddy'}
+  unit=options.get(input('1 Painel web   2 Caddy   Enter Voltar > ').strip())
+  if unit and input('Pode interromper o acesso web. Digite '+unit+' para confirmar > ')==unit:
+   run('systemctl','restart',unit)
+   print(unit,run('systemctl','is-active',unit))
+ elif k==18:
+  import csv,tempfile
+  with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=root,prefix='contas-',suffix='.csv',delete=False) as f:
+   w=csv.writer(f)
+   w.writerow(['Conta','Estado','Validade UTC','Sessões SSH','Limite (0 = sem limite)'])
+   for row in s['contas']:w.writerow(row+[s['policies'].get(row[0],{}).get('limit',0)])
+  print('Relatório sem senhas:',f.name)
+ elif k==19:
+  host=panel()
+  if not re.fullmatch('[a-zA-Z0-9.-]+',host):raise ValueError('Domínio indisponível')
+  print(run('curl','-fsS','--max-time','10','-o','/dev/null','-w','HTTPS: %{http_code} em %{time_total}s','https://'+host+'/'))
+ else:print('Opção inválida.')
+
+def interactive(lock):
  while True:
-  s=status()
-  print('\n\033[96mVPS MANAGER X   /   Ubuntu 24.04\033[0m    RAM %s%%    Disco %s%%'%(s['ram'],s['disco']))
-  for r in [['Conta','Estado','Validade UTC','SSH']]+s['contas']:print('%-28s %-12s %-14s %s'%tuple(r))
-  print('1 Criar   2 Renovar   3 Bloquear   4 Liberar   5 Nova senha\n6 Remover   7 Eventos   8 Atualizar   0 Sair')
-  fcntl.flock(lock,fcntl.LOCK_UN)
-  k=input('Escolha > ').strip()
-  if k=='0':break
-  if k=='7':print('\n'.join((root/'eventos').read_text().splitlines()[-15:]))
-  if k in list('123456'):
-   op=['criar','renovar','bloquear','liberar','senha','remover'][int(k)-1]
-   u=input('Conta (vx_nome) > ').strip()
-   days=input('Dias [30] > ') or '30' if k in ('1','2') else '30'
-   if k in ('5','6') and input('Confirme digitando a conta > ')!=u:continue
-   fcntl.flock(lock,fcntl.LOCK_EX)
-   try:change(op,u,days)
-   except (ValueError,sp.CalledProcessError) as e:print(e)
   fcntl.flock(lock,fcntl.LOCK_EX)
+  try:s=status()
+  finally:fcntl.flock(lock,fcntl.LOCK_UN)
+  dashboard(s,shutil.get_terminal_size().columns)
+  choice=input('Escolha > ').strip()
+  if not re.fullmatch('[0-9]{1,2}',choice):continue
+  k=int(choice)
+  if k==0:return
+  if k==20:continue
+  try:
+   ops={1:'criar',2:'teste',3:'remover',5:'limite',6:'renovar',7:'senha',8:'bloquear'}
+   if k in ops:
+    op=ops[k]
+    u=input('Conta (vx_nome, Enter para voltar) > ').strip()
+    if not u:continue
+    if k==8:
+     op={'1':'bloquear','2':'liberar'}.get(input('1 Bloquear   2 Liberar > ').strip())
+     if not op:continue
+    days='30'
+    if k in (1,6):days=input('Dias [30] > ').strip() or '30'
+    if k==2:days=input('Minutos de 1 a 1440 [15] > ').strip() or '15'
+    limit='0'
+    if k in (1,2,5):
+     limit=input('Limite SSH de 0 a 100 (0 sem limite) ['+('1' if k==2 else '0')+'] > ').strip() or ('1' if k==2 else '0')
+    if k in (3,7,8) and input('Para '+op+', repita a conta > ')!=u:continue
+    fcntl.flock(lock,fcntl.LOCK_EX)
+    try:change(op,u,days,limit)
+    finally:fcntl.flock(lock,fcntl.LOCK_UN)
+    print(paint('Operação concluída.','92'))
+   else:tools(k,s)
+  except (OSError,ValueError,sp.CalledProcessError) as e:print('Falha:',e)
+  input('\nEnter para voltar ao menu > ')
+
 if __name__=='__main__':
  try:main()
  except (KeyboardInterrupt,EOFError):pass
@@ -689,7 +807,26 @@ complete_install(){
  die 'Painel instalado, mas o certificado ainda não está disponível. Confira DNS, TCP 80/443 e Caddy. Repita o comando com --completo.'
 }
 mode=${1:-base}
-[[ $mode == base || $mode == --completo ]] || die 'Use --check ou --completo.'
+if [[ $mode == --atualizar-menu ]]; then
+ target=/usr/local/sbin/menu
+ [[ -s /etc/vpsmx-domain && -x $target && -d /opt/vpsmx/limits && -d /var/lib/vpsmx ]] || die 'Requer VPS Manager X com painel e limites instalado.'
+ ip=$(python3 -I - "$target" <<'PY'
+import ipaddress,re,sys
+from pathlib import Path
+m=re.search(r'Servidor ([0-9.]+):22',Path(sys.argv[1]).read_text())
+if not m:sys.exit('IP do menu anterior não identificado.')
+print(ipaddress.IPv4Address(m[1]))
+PY
+ )
+ sed -i "s/__IP__/$ip/g" manager
+ python3 -I -m py_compile manager
+ install -m600 "$target" /opt/vpsmx/menu.anterior
+ install -m755 manager "$target.novo"
+ mv -f "$target.novo" "$target"
+ echo 'Menu atualizado. Abra uma nova sessão com sudo menu.'
+ exit 0
+fi
+[[ $mode == base || $mode == --completo ]] || die 'Use --check, --atualizar-menu ou --completo.'
 if [[ -s /etc/vpsmx-domain ]]; then
  oracle_web
  access_domain=$(cat /etc/vpsmx-domain)
