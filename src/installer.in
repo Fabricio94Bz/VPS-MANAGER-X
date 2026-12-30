@@ -13,7 +13,7 @@ cd "$tmp"
 # FILES
 check(){
  python3 -I -m py_compile manager helper guard web.py
- for f in base.sh limits.sh site.sh; do bash -n "$f"; done
+ for f in base.sh limits.sh site.sh transportes.sh; do bash -n "$f"; done
 }
 if [[ ${1:-} == --check ]]; then
  check
@@ -45,10 +45,29 @@ oracle_web(){
   iptables -w -I INPUT "$pos" "${args[@]}"
  fi
 }
+complete_install(){
+ [[ $1 == --completo ]] || return 0
+ local domain cert
+ domain=$(cat /etc/vpsmx-domain)
+ echo "Aguardando certificado HTTPS de $domain (até 3 minutos)..."
+ for ((i=0;i<60;i++)); do
+  cert=$(find /var/lib/caddy -name "$domain.crt" -print -quit)
+  if [[ -s $cert && -s ${cert%.crt}.key ]]; then
+   bash "$tmp/transportes.sh"
+   echo "Extensão de transportes instalada. Confira os serviços no painel."
+   return 0
+  fi
+  sleep 3
+ done
+ die 'Painel instalado, mas o certificado ainda não está disponível. Confira DNS, TCP 80/443 e Caddy. Repita o comando com --completo.'
+}
+mode=${1:-base}
+[[ $mode == base || $mode == --completo ]] || die 'Use --check ou --completo.'
 if [[ -s /etc/vpsmx-domain ]]; then
  oracle_web
  echo "Instalação existente em https://$(cat /etc/vpsmx-domain)/"
  systemctl is-active vpsmx-web vx-guard vpsmx-firewall caddy
+ complete_install "$mode"
  exit 0
 fi
 for path in /opt/vpsmx /opt/vpsmx-web /etc/vpsmx-web.hash /etc/sudoers.d/vxweb /usr/local/sbin/{menu,vx-action,vx-guard} /var/lib/vpsmx /etc/caddy/Caddyfile;do
@@ -104,5 +123,6 @@ systemctl is-active vx-guard vpsmx-firewall vpsmx-web caddy
 printf '%s\n' "$host" >/etc/vpsmx-domain
 echo "Painel: https://$host/    Terminal: sudo menu"
 echo 'O certificado HTTPS pode levar alguns minutos. Libere TCP 80 e 443 no provedor.'
+complete_install "$mode"
 }
 main "$@"

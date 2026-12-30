@@ -2,7 +2,17 @@
 
 Painel web em português e menu de terminal para administrar contas de encaminhamento SSH no Ubuntu Server 24.04 LTS. O GitHub distribui o código. A aplicação, as contas e os dados ficam na sua VPS.
 
-## Instalação em uma VPS limpa
+## Instalação completa no Ubuntu 24.04 LTS
+
+Leia os requisitos abaixo antes de começar. Para instalar o painel e os três transportes do [guia do SecondVPN](GUIA.md), execute em uma VPS limpa:
+
+~~~bash
+curl -fsSL https://raw.githubusercontent.com/Fabricio94Bz/VPS-MANAGER-X/main/install.sh | sudo bash -s -- --completo
+~~~
+
+O modo completo aguarda até três minutos pelo certificado do Caddy. Se o tempo acabar, corrija o DNS ou o firewall e repita o comando. A senha inicial aparece na primeira instalação. As portas TCP 8080, 8443 e 9443 devem estar livres. Libere no provedor apenas os modos que pretende usar. Mantenha 2222 e 8963 locais. Em uma instalação compatível, o comando acrescenta a extensão se estiver ausente e preserva a senha. Ele não atualiza o código de uma extensão já instalada.
+
+## Instalação básica em uma VPS limpa
 
 Use uma máquina com IPv4 público, systemd, OpenSSH com PAM na porta 22, curl, sudo e repositório Ubuntu Universe habilitado. Libere TCP 80 e 443 no firewall local e no provedor. Preserve o acesso administrativo à porta 22. Mantenha uma sessão SSH e o console do provedor disponíveis durante a instalação.
 
