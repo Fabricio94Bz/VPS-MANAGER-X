@@ -47,3 +47,4 @@ sudo python3 -I -c 'import secrets;from werkzeug.security import generate_passwo
 ## Desenvolvimento
 
 Edite os arquivos em src e execute `python3 build.py` para regenerar o instalador autônomo. Em Ubuntu 24.04 com Python 3, `bash install.sh --check` valida os arquivos incorporados sem instalar serviços. Esse teste não simula uma instalação completa.
+Em imagens Oracle com as regras padrão de bloqueio do iptables e Oracle Cloud Agent, a instalação também permite TCP 80 e 443 no IPv4 local. Repetir o comando verifica essa regra nas instalações identificadas por /etc/vpsmx-domain. As regras de entrada da VCN continuam sob controle do provedor.

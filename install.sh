@@ -439,7 +439,29 @@ fi
 [[ -d /run/systemd/system ]] || die 'Requer systemd ativo.'
 exec 9>/run/vpsmx-install.lock
 flock -n 9 || die 'Instalação já em andamento.'
+oracle_web(){
+ local rules=/etc/iptables/rules.v4
+ [[ -f $rules && -f /etc/oracle-cloud-agent/agent.yml || -f $rules && -d /snap/oracle-cloud-agent ]] || return 0
+ grep -q '^:InstanceServices ' "$rules" || return 0
+ local reject='-A INPUT -j REJECT --reject-with icmp-host-prohibited'
+ local args=(-p tcp -m multiport --dports 80,443 -m conntrack --ctstate NEW -j ACCEPT)
+ local rule="-A INPUT ${args[*]}"
+ grep -Fxq -- "$reject" "$rules" || return 0
+ if ! grep -Fxq -- "$rule" "$rules"; then
+  cp -p "$rules" /opt/vpsmx/rules.v4.before-web
+  sed "/^$reject$/i $rule" "$rules" > "$tmp/rules.v4"
+  iptables-restore --test < "$tmp/rules.v4"
+  install -m600 "$tmp/rules.v4" "$rules"
+ fi
+ if ! iptables -w -C INPUT "${args[@]}" 2>/dev/null; then
+  local pos
+  pos=$(iptables -w -S INPUT | awk -v r="$reject" '/^-A INPUT /{n++} $0==r{print n;exit}')
+  [[ $pos =~ ^[1-9][0-9]*$ ]] || die 'Confira as regras locais de entrada.'
+  iptables -w -I INPUT "$pos" "${args[@]}"
+ fi
+}
 if [[ -s /etc/vpsmx-domain ]]; then
+ oracle_web
  echo "Instalação existente em https://$(cat /etc/vpsmx-domain)/"
  systemctl is-active vpsmx-web vx-guard vpsmx-firewall caddy
  exit 0
@@ -489,6 +511,7 @@ printf 'Senha inicial do painel (guarde agora): %s\n' "$password"
 unset password
 bash site.sh
 bash limits.sh
+oracle_web
 install -m644 Caddyfile /etc/caddy/Caddyfile
 systemctl enable --now caddy
 systemctl reload caddy
